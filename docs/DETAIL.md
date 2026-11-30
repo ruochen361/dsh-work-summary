@@ -93,6 +93,22 @@
 - 软校验：`daily_report_save` / `work_summary_period` 在源数据有投入、正文却没有任何 token 数字时给一条提醒（不阻断落盘），提醒把 3.5 节的原句补进「一、今日概览」表下。
 - 缓存命中率 = `cache / (input + cache)`；金额换算不内置，需要时按单价自己乘。
 
+## 脚本参数契约（`PS_SWITCHES`）
+
+Host 调 PowerShell 脚本时统一走 `runScript`：参数由 `psArg` 拼装，**`-开关` 要么在 `index.js` 的 `PS_SWITCHES` 里裸写、要么按字面值加引号**。漏登记的开关会被单引号包住，PowerShell 就不再把它当开关，而是当位置参数顶进前面的 `[string]` 参数——`-StallDays` 曾这样顶进 `$DshHome`，会话目录变成不存在的 `-StallDays\sessions`，采集每天稳定产出 0 个会话且退出码仍是 0。
+
+- 防线之一：`collect-day.ps1` 开头检查 `DshHome` / `Workspace` / `ReportDir` 是否以 `-` 开头，命中就抛「参数错位」并指向 `PS_SWITCHES`。
+- 防线之二：`test/args.test.mjs` 把三个脚本 `param(...)` 里的开关与 `PS_SWITCHES` 双向对账，脚本加参数忘了登记、或清单里留了死条目都会失败。
+- 新增脚本参数时：先改脚本、再登记 `PS_SWITCHES`、再跑 `node test/args.test.mjs`。
+
+## 受限沙箱下的采集
+
+DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕获原生进程 stdout」的写法都会失败：`& zstd -d -c $file`、`& zstd -o $tmp $src`、`$x = & git ... 2>$null` 都踩同一个坑（`Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`），而且沙箱里 `Process.ExitCode` 可能是空值。
+
+- 解压：`Expand-ZstdLines` 用 `Start-Process -NoNewWindow -Wait -RedirectStandardOutput/-RedirectStandardError` 把结果落到 `$env:TEMP\dsh-session-<guid>.jsonl`，按「临时文件存在且非空」判成败，读完即删；失败计入 `sessionProblems['decompress']` 并在第 0 节告警，不会静默当成 0 会话。
+- Git：先 `& $gitExe --version 2>$null` 探一次，被拒就只在第 2 节写一行「受限环境跳过」，不再让整份源数据失败；循环内再被拒也只记一行。
+- 结果：受限模式下仍能发现工作区与解析会话，只少了 Git 明细；完整权限（或插件内由 Host 启动）时与之前一致。
+
 ## 计划任务
 
 `scheduleEnabled` 打开时（默认打开），插件在激活后确保存在三条托管任务。日报按标题（精确或前缀）识别，周报 / 月报按各自标题识别；日报还会用提示词认领引用 `collect-day.ps1` 的旧任务，避免互相认领：

@@ -1261,11 +1261,14 @@ function tail(text) {
  * 允许以裸参数形式传给脚本的开关；其余参数一律当作字符串字面量。
  * 注意：PowerShell 里给参数名加引号它就变成普通位置参数了（实测
  * `& script '-Date' x` 会把 "-Date" 绑到第一个位置参数），所以新增开关必须补进这里。
+ * 漏登记的后果很隐蔽：`-StallDays` 漏过一次，被当成位置参数顶进 `-DshHome`，
+ * 会话目录变成 `-StallDays\sessions` 这种不存在的相对路径，采集静默产出 0 个会话。
+ * `test/args.test.mjs` 会拿这里的清单和 scripts/*.ps1 的 param 块对账。
  */
 const PS_SWITCHES = new Set([
   '-Date', '-From', '-To', '-Section', '-NoSessions', '-Report', '-BoardPath', '-Show', '-Done', '-Drop', '-DryRun',
   '-Update', '-Priority', '-Due', '-Status',
-  '-Workspace', '-ReportDir', '-DshHome',
+  '-Workspace', '-ReportDir', '-DshHome', '-StallDays',
 ])
 
 /**

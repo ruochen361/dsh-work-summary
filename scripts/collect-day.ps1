@@ -26,6 +26,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# 参数错位保护：调用方（index.js 的 runScript）把脚本参数分成「开关」与「字面值」两种拼法，
+# 开关漏登记就会被当成位置参数顶进前面的 [string] 参数——`-StallDays` 曾顶进 $DshHome，
+# 会话目录随之变成不存在的相对路径，采集静默产出 0 个会话。宁可在这里响亮地失败。
+$nameValues = @(
+  [pscustomobject]@{ Name = 'DshHome'; Value = $DshHome },
+  [pscustomobject]@{ Name = 'Workspace'; Value = $Workspace },
+  [pscustomobject]@{ Name = 'ReportDir'; Value = $ReportDir }
+)
+foreach ($pair in $nameValues) {
+  if ($pair.Value -and $pair.Value.StartsWith('-')) {
+    throw "参数错位：-$($pair.Name) 收到的是开关名 '$($pair.Value)'。调用方请把该开关当裸参数传入（见 index.js 的 PS_SWITCHES）。"
+  }
+}
+
 try { $day = [datetime]::ParseExact($Date, 'yyyy-MM-dd', $null) }
 catch { throw "日期格式应为 yyyy-MM-dd，收到：$Date" }
 
@@ -246,6 +260,39 @@ function Merge-IntervalMs($intervals) {
   return $sum
 }
 
+# 解压会话文件：交给 Start-Process 把 stdout/stderr 重定向到文件，再读文件。
+# `& zstd -d -c` 或任何 `2>$null` 抓捕都要 PowerShell 自己建管道，受限沙箱会拒
+# （Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied）；Start-Process 的重定向是文件句柄，不受影响。
+function Expand-ZstdLines([string]$zstd, [string]$path) {
+  $base = Join-Path ([System.IO.Path]::GetTempPath()) ("dsh-session-$([guid]::NewGuid().ToString('N'))")
+  $tmp = "$base.jsonl"
+  $out = "$base.out"
+  $err = "$base.err"
+  try {
+    $start = @{
+      FilePath               = $zstd
+      ArgumentList           = @('-q', '-d', '-f', '-o', ('"' + $tmp + '"'), ('"' + $path + '"'))
+      NoNewWindow            = $true
+      Wait                   = $true
+      RedirectStandardOutput = $out
+      RedirectStandardError  = $err
+    }
+    Start-Process @start | Out-Null
+    # 这里拿不到可靠的退出码（沙箱里 Process.ExitCode 恒为空），用产物判断成败。
+    if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -eq 0) {
+      $detail = ''
+      if (Test-Path -LiteralPath $err) {
+        $detail = (Get-Content -LiteralPath $err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+        if ($detail) { $detail = '：' + $detail.Trim() }
+      }
+      throw "zstd 解压失败，该会话未计入$detail"
+    }
+    return @(Get-Content -LiteralPath $tmp -Encoding UTF8)
+  } finally {
+    Remove-Item -LiteralPath $tmp, $out, $err -ErrorAction SilentlyContinue
+  }
+}
+
 function Read-SessionInfo($file) {
   $zstd = (Get-Command zstd -ErrorAction SilentlyContinue).Source
   if (-not $zstd) { $zstd = 'C:\Program Files\poppler\Library\bin\zstd.exe' }
@@ -281,11 +328,13 @@ function Read-SessionInfo($file) {
     return $info
   }
   try {
-    $raw = & $zstd -d -c $file.FullName 2>$null
-    if ($LASTEXITCODE -ne 0) {
-      $info.Error = "zstd 解压失败（退出码 $LASTEXITCODE）；该会话未计入"
-      $script:sessionProblems['decompress'] = 1 + [int]$script:sessionProblems['decompress']
-    }
+    $raw = Expand-ZstdLines $zstd $file.FullName
+  } catch {
+    $info.Error = $_.Exception.Message
+    $script:sessionProblems['decompress'] = 1 + [int]$script:sessionProblems['decompress']
+    return $info
+  }
+  try {
     foreach ($line in $raw) {
       if (-not $line) { continue }
       try { $o = $line | ConvertFrom-Json } catch { continue }
@@ -711,32 +760,48 @@ Add-Line ''
 Add-Line '## 2. Git 仓库当日提交'
 Add-Line ''
 $gitExe = (Get-Command git -ErrorAction SilentlyContinue).Source
+$gitNote = '_git 输出无法在受限环境捕获，本节跳过；完整权限或插件内运行时正常。_'
 if (-not $gitExe) {
   Add-Line '_未找到 git，跳过。_'
 } else {
-  $anyRepo = $false
-  foreach ($ws in $workspaces) {
-    if ($ws.Repos.Count -eq 0) { continue }
-    $anyRepo = $true
-    Add-Line ("### {0}（``{1}``）" -f $ws.Name, $ws.RealPath)
-    Add-Line ''
-    foreach ($repo in $ws.Repos) {
-      $rel = if ($repo -eq $ws.RealPath) { '.' } else { $repo.Substring($ws.RealPath.Length).TrimStart('\') }
-      $log = & $gitExe -C $repo log --since="$sinceArg" --until="$untilArg" --pretty='%h %ad %s' --date=format:'%H:%M' --no-decorate 2>$null
-      $branch = (& $gitExe -C $repo rev-parse --abbrev-ref HEAD 2>$null)
-      $dirty = @(& $gitExe -C $repo status --porcelain 2>$null).Count
-      if ($log) {
-        Add-Line "#### ``$rel`` （分支 $branch）"
-        Add-Line ''
-        foreach ($l in $log) { Add-Line "- $l" }
-        Add-Line ''
-        if ($dirty -gt 0) { Add-Line "- 另有 $dirty 个未提交改动" ; Add-Line '' }
-      } elseif ($dirty -gt 0) {
-        Add-Line "- ``$rel``：当日无提交，但有 $dirty 个未提交改动（分支 $branch）"
+  # 先探一次：受限沙箱里捕获原生输出会直接抛错，提前判定，别把空的「### 工作区」标题留在正文里。
+  $gitBlocked = $false
+  try { & $gitExe --version 2>$null | Out-Null } catch { $gitBlocked = $true }
+  if ($gitBlocked) {
+    Add-Line $gitNote
+  } else {
+    $anyRepo = $false
+    foreach ($ws in $workspaces) {
+      if ($gitBlocked) { break }
+      if ($ws.Repos.Count -eq 0) { continue }
+      $anyRepo = $true
+      Add-Line ("### {0}（``{1}``）" -f $ws.Name, $ws.RealPath)
+      Add-Line ''
+      foreach ($repo in $ws.Repos) {
+        $rel = if ($repo -eq $ws.RealPath) { '.' } else { $repo.Substring($ws.RealPath.Length).TrimStart('\') }
+        try {
+          $log = @(& $gitExe -C $repo log --since="$sinceArg" --until="$untilArg" --pretty='%h %ad %s' --date=format:'%H:%M' --no-decorate 2>$null)
+          $branch = (& $gitExe -C $repo rev-parse --abbrev-ref HEAD 2>$null)
+          $dirty = @(& $gitExe -C $repo status --porcelain 2>$null).Count
+        } catch {
+          # 探针通过后仍被拒（例如环境中途变化）：记一行，别让整份源数据失败。
+          $gitBlocked = $true
+          break
+        }
+        if ($log) {
+          Add-Line "#### ``$rel`` （分支 $branch）"
+          Add-Line ''
+          foreach ($l in $log) { Add-Line "- $l" }
+          Add-Line ''
+          if ($dirty -gt 0) { Add-Line "- 另有 $dirty 个未提交改动" ; Add-Line '' }
+        } elseif ($dirty -gt 0) {
+          Add-Line "- ``$rel``：当日无提交，但有 $dirty 个未提交改动（分支 $branch）"
+        }
       }
     }
+    if ($gitBlocked) { Add-Line $gitNote }
+    elseif (-not $anyRepo) { Add-Line '_工作区内未发现 Git 仓库。_' }
   }
-  if (-not $anyRepo) { Add-Line '_工作区内未发现 Git 仓库。_' }
 }
 Add-Line ''
 
@@ -769,7 +834,9 @@ if ($NoSessions) {
       if ($info.Error) { Add-Line ("- 解析失败：{0}" -f $info.Error) }
       Add-Line ("- 当日有效用户消息 {0} 条，工具调用 {1} 次" -f $info.Users.Count, $info.ToolToday)
       if ($info.ToolNames.Count -gt 0) {
-        $top = ($info.ToolNames.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 6 |
+        $top = ($info.ToolNames.GetEnumerator() |
+          Sort-Object -Property @{ Expression = 'Value'; Descending = $true }, @{ Expression = 'Key'; Descending = $false } |
+          Select-Object -First 6 |
           ForEach-Object { '{0}×{1}' -f $_.Key, $_.Value }) -join '、'
         Add-Line ("- 工具分布：{0}" -f $top)
       }
