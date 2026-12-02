@@ -63,7 +63,7 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 - 日报固定六节（`SECTIONS`），周报/月报固定四节；缺节、正文过短、含 `TODO`/`待填`/`{{` 必须在写文件前抛错。
 - 日报质量软校验只返回 `warnings` 并拼进 `text`，不得阻断落盘；阈值 `quality.minEvidence` 默认 3，支持嵌套与扁平点号键。
 - 主线是「一次完整交付」，可以跨天跨工作区；日报用 `#### M-YYYY-MM-DD-NN 标题` 标记（序号固定两位），`daily_report_save` 是 `_主线.md` 的唯一写方：先校验引用（未知旧 ID、新 ID 缺小节、缺 `- 状态：` 行、非法状态、单数字序号都报错且日报与账本都不写），再合并（旧 ID 不追加、首次产出取小、最近产出取大；状态与判据只在日报日期不早于最近产出时更新，补写旧日报不回拨）。挂起阈值 `mainline.stallDays` 默认 3，判定在 `mainlineView`，采集第 7 节与周期首节用同一规则。
-- 看板按标题/条目指纹去重；周报/月报推最后一节，调用 `push-to-board.ps1 -Section <末节名>`。条目优先级/截止日/状态用 `-Update` 改，页面走 `POST /dsh-work-summary/board`。
+- 看板按标题/条目指纹去重；周报/月报推最后一节，调用 `push-to-board.ps1 -Section <末节名>`。条目优先级/截止日/状态用 `-Update` 改，页面走 `POST /dsh-work-summary/board`。同一 `#h` 指纹可能跨小节重复（完成后又被重新加进待办），页面写回带 `section`、脚本对应 `-InSection`；不带小节时按完整指纹标签匹配，多条命中报错并列出候选行与小节。
 - 看板「开工」是纯客户端：当前工作区 `sessions.create` → `sessions.using` 里 `session.prompt(..., 'queue')` 确认发送成功 → `uiWorkspace.openSession`；不改 Host 路由与看板文件。
 - 工作区不靠登记：`collect-day.ps1` 从 `session.v4.jsonl.zstd` 的 `cwd` 自动发现近两天有活动的根，工作区数量上限 12、单区文件 400、仓库 12、目录 20000；只精确忽略 `HOME` 本身（家目录下的项目仍可发现），`_工作区.md` 只用于别名（`- <绝对路径> = <显示名>`）与忽略（`- <绝对路径>`），`<!-- -->` 注释块不生效；`settings.json` 的 `workspace` 是额外固定的根，可留空，但显式也不接受盘符根。子工作区从父区扫描中剪掉，避免重复计数。
 - 计划任务按标题识别。日报的 `findOwnTask` 会排除提示词含 `work_summary_period` 的任务；周期提示词不要写 `dsh-work-summary`，否则可能被日报认领。

@@ -81,12 +81,15 @@ writeFileSync(`${probeData}\\看板.md`, [
   '  - 详情：老格式条目正文',
   '- [ ] 2026-11-21 ｜ 待设优先级 ｜ 来源：日报-2026-11-21.md ｜ #h22222222 ｜ @P2 ｜ !2026-11-30',
   '  - 详情：待设优先级正文',
+  '- [ ] 2026-11-27 ｜ 重复指纹条目 ｜ 来源：月报-2026-11.md ｜ #h44444444',
+  '  - 详情：重复指纹条目正文',
   '',
   '## 进行中',
   '',
   '## 已完成',
   '',
   '- [x] 2026-11-01 ｜ 已完成条目 ｜ 来源：日报-2026-11-01.md ｜ #h33333333（完成 2026-11-02）',
+  '- [x] 2026-11-02 ｜ 上月同名发版 ｜ 来源：日报-2026-11-02.md ｜ #h44444444（完成 2026-11-03）',
   '',
   '## 已放弃',
   '',
@@ -257,12 +260,35 @@ check(!/⛔ .*老格式条目/.test(boardText) && /- \[ \] .*老格式条目/.te
 const ambiguous = await callBoard('POST', { keyword: '条目', priority: 'P1' })
 check(ambiguous.status === 400 && /匹配到 \d+ 条/.test(ambiguous.json.error), '多条匹配应 400')
 
+// 同一 #h 指纹跨小节重复（完成后又被重新加进待办）：报错要点名候选小节，带 section 才放行。
+const lineOf = (text, needle) => String(text).split(/\r?\n/).find(line => line.includes(needle)) || ''
+const dupHash = await callBoard('POST', { keyword: '#h44444444', priority: 'P1' })
+check(dupHash.status === 400 && /匹配到 2 条/.test(dupHash.json.error), '同指纹跨小节应 400')
+check(/待办/.test(dupHash.json.error) && /已完成/.test(dupHash.json.error), '报错应列出候选小节')
+
+const scopedTodo = await callBoard('POST', { keyword: '#h44444444', section: '待办', priority: 'P1' })
+check(scopedTodo.status === 200, `按小节更新应 200，实际 ${scopedTodo.status} ${JSON.stringify(scopedTodo.json)}`)
+boardText = readBoard()
+check(lineOf(boardText, '重复指纹条目').includes('@P1'), '应改待办里的那条')
+check(!lineOf(boardText, '上月同名发版').includes('@P1'), '已完成里的同指纹条目不应被改')
+
+const scopedDone = await callBoard('POST', { keyword: '#h44444444', section: '已完成', priority: 'P2' })
+check(scopedDone.status === 200, `按小节改已完成应 200，实际 ${scopedDone.status}`)
+boardText = readBoard()
+check(/@P2（完成 2026-11-03）/.test(lineOf(boardText, '上月同名发版')), '应只改已完成里的那条并保留完成日期')
+check(!lineOf(boardText, '重复指纹条目').includes('@P2'), '待办里的同指纹条目不应被改')
+
+const wrongSection = await callBoard('POST', { keyword: '#h44444444', section: '进行中', priority: 'P1' })
+check(wrongSection.status === 400 && /「进行中」小节里没有匹配/.test(wrongSection.json.error), '小节内无匹配应 400 并点名小节')
+
 const badJson = await callBoard('POST', '{bad json')
 check(badJson.status === 400, '非法 JSON 应 400')
 
 const boardTool = tools.find(item => item.name === 'daily_report_board')
 const toolUpdate = await boardTool.execute({ action: 'update', keyword: '#h22222222', priority: 'P3' }, {})
 check(toolUpdate.action === 'update' && /@P3/.test(readBoard()), '工具 update 应改优先级')
+const toolScoped = await boardTool.execute({ action: 'update', keyword: '#h44444444', section: '已完成', priority: 'P3' }, {})
+check(/@P3（完成 2026-11-03）/.test(lineOf(readBoard(), '上月同名发版')), '工具 update 应把 section 传进脚本')
 console.log('看板写回校验 = 通过')
 
 async function call(method, body) {

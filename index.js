@@ -1216,10 +1216,12 @@ function boardPatch(input) {
  * @param {string} keyword - 标题关键词或 #h 指纹。
  * @param {{ priority?: string, due?: string, status?: string }} patch - 更新参数。
  * @param {AbortSignal | undefined} signal - 取消信号。
+ * @param {string} [section] - 限定条目所在小节；同一指纹跨小节重复时用来消歧。
  * @returns {Promise<{ stdout: string, board: { open: string[], text: string } }>} 脚本输出与更新后的看板。
  */
-async function updateBoard(config, keyword, patch, signal) {
+async function updateBoard(config, keyword, patch, signal, section = '') {
   const args = ['-Update', keyword, '-BoardPath', boardPathOf(config)]
+  if (section !== '') args.push('-InSection', section)
   if (patch.priority !== undefined) args.push('-Priority', patch.priority)
   if (patch.due !== undefined) args.push('-Due', patch.due)
   if (patch.status !== undefined) args.push('-Status', patch.status)
@@ -1267,7 +1269,7 @@ function tail(text) {
  */
 const PS_SWITCHES = new Set([
   '-Date', '-From', '-To', '-Section', '-NoSessions', '-Report', '-BoardPath', '-Show', '-Done', '-Drop', '-DryRun',
-  '-Update', '-Priority', '-Due', '-Status',
+  '-Update', '-InSection', '-Priority', '-Due', '-Status',
   '-Workspace', '-ReportDir', '-DshHome', '-StallDays',
 ])
 
@@ -2008,7 +2010,8 @@ export function apply(ctx, rawConfig) {
     description:
       '查看或维护工作看板（_日报\\看板.md）。show 列出未完成待办；done 把匹配的待办移到「已完成」；'
       + 'drop 把决定不做的移到「已放弃」（不是完成）；update 改一条的优先级、截止日或状态。'
-      + 'done/drop/update 需要 keyword（标题子串，或条目里的 #h 指纹）。',
+      + 'done/drop/update 需要 keyword（标题子串，或条目里的 #h 指纹）；'
+      + 'update 遇到同一 #h 指纹跨小节重复时，用 section 指定改哪一条。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -2019,6 +2022,7 @@ export function apply(ctx, rawConfig) {
         priority: { type: 'string', enum: ['P1', 'P2', 'P3', 'none'], description: 'update 可选：优先级，none 表示清空。' },
         due: { type: 'string', description: 'update 可选：截止日 YYYY-MM-DD，none 表示清空。' },
         status: { type: 'string', enum: ['todo', 'doing', 'done', 'drop'], description: 'update 可选：目标状态，省略则只改元数据。' },
+        section: { type: 'string', description: 'update 可选：条目所在小节（待办 / 进行中 / 已完成 / 已放弃），同一 #h 指纹跨小节重复时用来消歧。' },
       },
     },
     output: {
@@ -2044,8 +2048,9 @@ export function apply(ctx, rawConfig) {
       if (action === 'update') {
         const keyword = String(args.keyword ?? '').trim()
         if (keyword === '') throw new Error('update 需要 keyword')
+        const section = String(args.section ?? '').trim()
         const patch = boardPatch(args)
-        const { stdout, board } = await updateBoard(config, keyword, patch, exec.signal)
+        const { stdout, board } = await updateBoard(config, keyword, patch, exec.signal, section)
         return {
           action,
           openCount: board.open.length,
@@ -2125,8 +2130,9 @@ export function apply(ctx, rawConfig) {
           const body = await readJsonBody(req)
           const keyword = String(body.keyword ?? '').trim()
           if (keyword === '') throw new Error('keyword 不能为空：写标题关键词或条目里的 #h 指纹')
+          const section = String(body.section ?? '').trim()
           const patch = boardPatch(body)
-          const { stdout, board } = await updateBoard(config, keyword, patch)
+          const { stdout, board } = await updateBoard(config, keyword, patch, undefined, section)
           send(200, { updated: stdout, openCount: board.open.length })
         } catch (error) {
           send(400, { error: String(error?.message ?? error) })

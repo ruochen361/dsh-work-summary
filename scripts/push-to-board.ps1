@@ -12,6 +12,8 @@
 #   pwsh -NoProfile -File push-to-board.ps1 -BoardPath ... -Drop "git init" # 移到「已放弃」
 #   pwsh -NoProfile -File push-to-board.ps1 -BoardPath ... -Update "git init" -Priority P1 -Due 2026-11-30 -Status doing
 #   pwsh -NoProfile -File push-to-board.ps1 -BoardPath ... -Update "#h1234abcd" -Priority none -Due none
+#   pwsh -NoProfile -File push-to-board.ps1 -BoardPath ... -Update "#h1234abcd" -InSection 待办 -Priority P1
+#     同一指纹在多个小节各有一条时（完成后又被重新加进待办），用 -InSection 指定改哪一条。
 #
 # 条目格式：- [ ] 日期 ｜ 标题 ｜ 来源：… ｜ #h指纹 ｜ @P1 ｜ !2026-11-30
 # 后两段可省略，老看板（无优先级/截止）照常读写。日报条目末尾写 @P1 / !2026-11-30 会被带进看板。
@@ -25,6 +27,7 @@ param(
   [string]$Done,
   [string]$Drop,
   [string]$Update,
+  [string]$InSection,
   [string]$Priority,
   [string]$Due,
   [string]$Status,
@@ -82,6 +85,14 @@ function Section-End([string[]]$lines, [int]$start) {
   return $lines.Count
 }
 
+# 某一行所属的小节名（最近的上级 `## 标题`）；没有时返回空串。
+function Get-SectionName([string[]]$lines, [int]$index) {
+  for ($i = $index; $i -ge 0; $i--) {
+    if ($lines[$i] -match '^##\s+(.+?)\s*$') { return $Matches[1] }
+  }
+  return ''
+}
+
 function Get-EntryMeta([string]$text) {
   $priority = ''
   $due = ''
@@ -135,6 +146,8 @@ $board = Read-Board
 
 if ($Show) { $board | ForEach-Object { Write-Output $_ }; return }
 
+if ($InSection -and -not $Update) { throw '-InSection 只能配合 -Update 使用：它用来消歧同一条目所在的看板小节。' }
+
 # ---------- -Update：改优先级 / 截止日 / 状态，一条一条来 ----------
 if ($Update) {
   if ($Done -or $Drop) { throw '-Update 不能和 -Done / -Drop 同用。' }
@@ -154,13 +167,28 @@ if ($Update) {
 
   $hits = @()
   $needle = $Update.Trim()
+  $scope = if ($InSection) { $InSection.Trim() } else { '' }
+  # 只给指纹时按完整标签比对：既不会命中长指纹的前缀，也不会误命中详情行里的引用。
+  $hashNeedle = if ($needle -match '^#h[0-9a-fA-F]{8}$') { $needle } else { '' }
   for ($i = 0; $i -lt $board.Count; $i++) {
     if ($board[$i] -notmatch '^\s*-\s*(?:\[[ xX]\]|⛔)') { continue }
-    if ($board[$i].IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hits += $i }
+    $matched = if ($hashNeedle) {
+      $board[$i] -match ('#h' + [regex]::Escape($hashNeedle.Substring(2)) + '(?![0-9a-fA-F])')
+    } else {
+      $board[$i].IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    }
+    if (-not $matched) { continue }
+    if ($scope -and (Get-SectionName $board $i) -ne $scope) { continue }
+    $hits += $i
   }
-  if ($hits.Count -eq 0) { throw "看板里没有匹配「$needle」的条目。" }
+  if ($hits.Count -eq 0) {
+    if ($scope) { throw "看板「$scope」小节里没有匹配「$needle」的条目。" }
+    throw "看板里没有匹配「$needle」的条目。"
+  }
   if ($hits.Count -gt 1) {
-    throw "「$needle」匹配到 $($hits.Count) 条，请写得更具体（也可以直接用条目里的 #h 指纹）。"
+    # 同一指纹可能因「完成后又被重新加进待办」跨小节重复，列出候选行让调用方补 -InSection。
+    $where = ($hits | ForEach-Object { '第 {0} 行（{1}）' -f ($_ + 1), (Get-SectionName $board $_) }) -join '、'
+    throw "「$needle」匹配到 $($hits.Count) 条：$where。请写得更具体；指纹跨小节重复时加 -InSection <小节名>（待办 / 进行中 / 已完成 / 已放弃）。"
   }
 
   $start = $hits[0]
@@ -168,10 +196,7 @@ if ($Update) {
   $detail = @()
   if ($end -gt $start) { $detail = @($board[($start + 1)..$end]) }
 
-  $sectionName = ''
-  for ($i = $start; $i -ge 0; $i--) {
-    if ($board[$i] -match '^##\s+(.+?)\s*$') { $sectionName = $Matches[1]; break }
-  }
+  $sectionName = Get-SectionName $board $start
   $currentStatus = switch ($sectionName) {
     '待办' { 'todo' }
     '进行中' { 'doing' }

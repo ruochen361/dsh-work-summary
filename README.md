@@ -35,7 +35,7 @@ plugin_manager install_bundle dsh-work-summary
 | `daily_report_collect` | 采集当天痕迹，返回源数据路径与六节模板；超 60 个自动归档 |
 | `daily_report_save` | 校验六节 → 写日报 → 维护 `_主线.md` → 推看板；返回质量 `warnings` 与主线状态 |
 | `work_summary_period` | 聚合区间，写周报/月报并推看板；`offset: 1` 取上一周期 |
-| `daily_report_board` | `show` 未完成，`done` / `drop` 回写看板，`update` 改优先级 / 截止日 / 状态 |
+| `daily_report_board` | `show` 未完成，`done` / `drop` 回写看板，`update` 改优先级 / 截止日 / 状态；同一 `#h` 跨小节重复时用 `section` 指定改哪一条 |
 
 ## 配置
 

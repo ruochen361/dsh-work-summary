@@ -418,6 +418,7 @@ window.__ModuleLoader__.load({
         fingerprint: hashMatch ? `#h${hashMatch[1]}` : '',
         priority: priorityMatch ? priorityMatch[1].toUpperCase() : '',
         due: dueMatch ? dueMatch[1] : '',
+        section: '',
         detail: '',
       }
     }
@@ -438,6 +439,8 @@ window.__ModuleLoader__.load({
         if (item && current) {
           const parsed = parseBoardItem(item[2])
           parsed.open = item[1] === ' '
+          // 指纹可能因「完成后又被重新加进待办」跨小节重复，写回时带上小节用来消歧。
+          parsed.section = current.title
           current.items.push(parsed)
           last = parsed
           continue
@@ -808,10 +811,13 @@ window.__ModuleLoader__.load({
         setNotice(null)
         setError(null)
         try {
+          const body = { keyword: key, ...patch }
+          // 小节只在需要消歧时才有意义；老看板里没有指纹的条目也照样能改。
+          if (item.section) body.section = item.section
           const response = await fetch(BOARD_ENDPOINT, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ keyword: key, ...patch }),
+            body: JSON.stringify(body),
           })
           const payload = await response.json()
           if (!response.ok) throw new Error(payload && payload.error ? payload.error : `HTTP ${response.status}`)
