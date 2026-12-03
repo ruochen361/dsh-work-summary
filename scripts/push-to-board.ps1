@@ -71,6 +71,11 @@ function Get-Title([string]$s) {
   return $t
 }
 
+# 日报「六、明日开场清单」偶尔被写成任务清单（`- [ ] 标题`）：勾选框不是标题，写入与查重前都剥掉。
+function Strip-Checkbox([string]$text) {
+  return ($text -replace '^\[[ xX]\]\s*', '').Trim()
+}
+
 function Find-Section([string[]]$lines, [string]$name) {
   for ($i = 0; $i -lt $lines.Count; $i++) {
     if ($lines[$i] -match ('^##\s*' + [regex]::Escape($name))) { return $i }
@@ -347,11 +352,14 @@ for ($i = $start; $i -lt $lines.Count; $i++) {
   if ($lines[$i] -match '^##\s') { break }
   if ($lines[$i] -match '^\s*(?:\d+[\.、]|[-*])\s+(.+)$') {
     $t = $Matches[1].Trim()
-    # 以 ✅ 开头或标注「已完成」的条目视为已办，不进看板
-    if ($t -notmatch '^(✅|\[x\])' -and $t -notmatch '已完成') {
-      $meta = Get-EntryMeta $t
-      $clean = Remove-EntryMeta $t
-      if ($clean -ne '') { $items += [pscustomobject]@{ Text = $clean; Priority = $meta.Priority; Due = $meta.Due } }
+    # 以 ✅ 或 [x] 开头的是已办，不进看板；[ ] 只是任务清单的勾选框，剥掉再当标题与详情
+    if ($t -match '^(?:✅|\[[xX]\])') { continue }
+    $meta = Get-EntryMeta $t
+    $clean = Strip-Checkbox (Remove-EntryMeta $t)
+    # 标题仍按带勾选框的原文切：`- [ ] 插件收尾：…` 的 `：` 位置不变，短标题照旧
+    $heading = Strip-Checkbox (Get-Title $t)
+    if ($clean -ne '' -and $heading -ne '' -and $clean -notmatch '已完成') {
+      $items += [pscustomobject]@{ Text = $clean; Title = $heading; Priority = $meta.Priority; Due = $meta.Due }
     }
   }
 }
@@ -375,19 +383,19 @@ for ($i = 0; $i -lt $board.Count; $i++) {
   if ($todoStart -lt 0 -or $i -le $todoStart -or $i -ge $todoEndIdx) { continue }
   $l = $board[$i]
   if ($l -notmatch '^\s*-\s*\[ \]') { continue }
-  $tk = Get-TitleOfLine $l
+  $tk = Strip-Checkbox (Get-TitleOfLine $l)
   if ($tk) { $existing[(Get-Hash $tk)] = $true }
   if ($l -match '#h([0-9a-f]{8})') { $existing[$Matches[1]] = $true; continue }
   # 兼容手写/旧格式条目：用紧随其后的「详情：」行（或条目正文）算指纹
   $src2 = $l
   if ($i + 1 -lt $board.Count -and $board[$i + 1] -match '^\s{2,}-\s*详情：(.+)$') { $src2 = $Matches[1] }
-  $existing[(Get-Hash $src2)] = $true
+  $existing[(Get-Hash (Strip-Checkbox $src2))] = $true
 }
 
 $newLines = @(); $added = 0; $skipped = @()
 $src = Split-Path $Report -Leaf
 foreach ($it in $items) {
-  $title = Get-Title $it.Text
+  $title = $it.Title
   $hash = Get-Hash $it.Text
   $tkey = Get-Hash $title
   if ($existing.ContainsKey($hash) -or $existing.ContainsKey($tkey)) { $skipped += $title; continue }

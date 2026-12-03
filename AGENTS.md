@@ -23,10 +23,11 @@
 | `scripts/push-to-board.ps1` | 日报/周报/月报的末节推看板，按指纹去重；也可改条目优先级/截止日/状态 |
 | `PROMPT.md` | 日报/周期正文规则，运行期读取 |
 | `test/route.test.mjs` | 假 ctx 驱动 Host：工具、路由、计划任务、参数校验、热力图统计、看板写回 |
+| `test/push.test.mjs` | 推看板：`- [ ]` 勾选框剥离、`[x]`/`✅` 跳过、旧污染条目查重、重复推送幂等 |
 | `test/period.test.mjs` | 周期聚合：四节、命名、offset、看板去重、主线按工作区分组与跨期受阻、拒绝非法区间 |
 | `test/quality.test.mjs` | 质量软校验：空话/缺证据仍落盘、正常日报零提醒、阈值配置 |
 | `test/archive.test.mjs` | 源数据归档：保留 60 个、季度包字节一致、失败不阻断 |
-| `test/board-start.test.mjs` | 看板开工：提示词、当前工作区选择、建会话并发送、拒绝原因、无工作区 |
+| `test/board-start.test.mjs` | 看板开工：提示词、待办工作区推断（路径 / 父子 / 盘符根 / 主线索）、建会话并发送、拒绝原因、无工作区 |
 | `test/stats.test.mjs` | 统计页：趋势补零、7 日均值、默认 30 天窗口、看板交付计数、空看板、渲染冒烟 |
 | `test/markdown.test.mjs` | 正文表格：表头合成、对齐、列裁剪补空、转义竖线、无分隔行回退纯文本 |
 | `test/workspace.test.mjs` | 工作区发现：会话 cwd 自动发现、`_工作区.md` 别名与忽略、父子去重、无会话回退 |
@@ -39,12 +40,13 @@
 
 ```powershell
 npm run check                      # node --check index.js && node --check client.js
-npm test                           # stats + markdown + workspace + mainline + board-start + route + period + quality + archive + usage 十份测试
+npm test                           # stats + markdown + workspace + mainline + board-start + route + push + period + quality + archive + usage 十二份测试
 node test/stats.test.mjs           # 单跑（纯客户端，不启动 pwsh）
 node test/markdown.test.mjs        # 单跑（纯客户端，不启动 pwsh）
 node test/workspace.test.mjs       # 单跑（启动 pwsh + zstd 造会话文件）
 node test/mainline.test.mjs        # 单跑（启动 pwsh 采集第 7 节）
 node test/route.test.mjs           # 单跑
+node test/push.test.mjs            # 单跑（启动 pwsh，推看板脚本）
 node test/period.test.mjs          # 单跑
 node test/quality.test.mjs         # 单跑
 node test/archive.test.mjs         # 单跑
@@ -52,7 +54,7 @@ node test/board-start.test.mjs     # 单跑
 node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件）
 ```
 
-测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-usage` 与 `_probe` 作为临时根，不要指向真实的 `~/.dsh/dsh-work-summary`。
+测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-usage`、`test/.tmp-push` 与 `_probe` 作为临时根，不要指向真实的 `~/.dsh/dsh-work-summary`。
 
 ## 编码约定
 
@@ -63,8 +65,8 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 - 日报固定六节（`SECTIONS`），周报/月报固定四节；缺节、正文过短、含 `TODO`/`待填`/`{{` 必须在写文件前抛错。
 - 日报质量软校验只返回 `warnings` 并拼进 `text`，不得阻断落盘；阈值 `quality.minEvidence` 默认 3，支持嵌套与扁平点号键。
 - 主线是「一次完整交付」，可以跨天跨工作区；日报用 `#### M-YYYY-MM-DD-NN 标题` 标记（序号固定两位），`daily_report_save` 是 `_主线.md` 的唯一写方：先校验引用（未知旧 ID、新 ID 缺小节、缺 `- 状态：` 行、非法状态、单数字序号都报错且日报与账本都不写），再合并（旧 ID 不追加、首次产出取小、最近产出取大；状态与判据只在日报日期不早于最近产出时更新，补写旧日报不回拨）。挂起阈值 `mainline.stallDays` 默认 3，判定在 `mainlineView`，采集第 7 节与周期首节用同一规则。
-- 看板按标题/条目指纹去重；周报/月报推最后一节，调用 `push-to-board.ps1 -Section <末节名>`。条目优先级/截止日/状态用 `-Update` 改，页面走 `POST /dsh-work-summary/board`。同一 `#h` 指纹可能跨小节重复（完成后又被重新加进待办），页面写回带 `section`、脚本对应 `-InSection`；不带小节时按完整指纹标签匹配，多条命中报错并列出候选行与小节。
-- 看板「开工」是纯客户端：当前工作区 `sessions.create` → `sessions.using` 里 `session.prompt(..., 'queue')` 确认发送成功 → `uiWorkspace.openSession`；不改 Host 路由与看板文件。
+- 看板按标题/条目指纹去重；周报/月报推最后一节，调用 `push-to-board.ps1 -Section <末节名>`。条目优先级/截止日/状态用 `-Update` 改，页面走 `POST /dsh-work-summary/board`。同一 `#h` 指纹可能跨小节重复（完成后又被重新加进待办），页面写回带 `section`、脚本对应 `-InSection`；不带小节时按完整指纹标签匹配，多条命中报错并列出候选行与小节。日报清单的 `- [ ]` 勾选框在推看板时剥掉，`[x]` / `✅` 视为已办跳过。
+- 看板「开工」是纯客户端：先按条目正文里的绝对路径（最长匹配，父子工作区落得更深）或主线 ID 在 `_主线.md` 登记的工作区选会话根，推断不出才用当前会话的工作区、再退第一个；然后 `sessions.create` → `sessions.using` 里 `session.prompt(..., 'queue')` 确认发送成功 → `uiWorkspace.openSession`；不改 Host 路由与看板文件。
 - 工作区不靠登记：`collect-day.ps1` 从 `session.v4.jsonl.zstd` 的 `cwd` 自动发现近两天有活动的根，工作区数量上限 12、单区文件 400、仓库 12、目录 20000；只精确忽略 `HOME` 本身（家目录下的项目仍可发现），`_工作区.md` 只用于别名（`- <绝对路径> = <显示名>`）与忽略（`- <绝对路径>`），`<!-- -->` 注释块不生效；`settings.json` 的 `workspace` 是额外固定的根，可留空，但显式也不接受盘符根。子工作区从父区扫描中剪掉，避免重复计数。
 - 计划任务按标题识别。日报的 `findOwnTask` 会排除提示词含 `work_summary_period` 的任务；周期提示词不要写 `dsh-work-summary`，否则可能被日报认领。
 - 测试与脚本不得写入真实数据目录；临时文件放 `test/`、`_probe/`，并确认已在 `.gitignore` 中。

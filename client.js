@@ -740,13 +740,63 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // 当前会话所在的工作区优先；没有会话归属时退回第一个工作区。
-    function activeWorkspace(ctx) {
+    // 待办正文里通常直接写着绝对路径（「改 F:\dsh_plugins\...」），用它判断这条待办是在哪个工作区产生的。
+    // 只认路径边界：C:\work\docs 不能命中 C:\work\docs2。
+    function normalizePath(value) {
+      return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    }
+
+    function pathInText(text, path) {
+      const needle = normalizePath(path)
+      if (needle === '') return false
+      const hay = normalizePath(text)
+      const edge = char => char === '' || /[\\/\s，。；、）」』】"'`（(|｜,;:]/.test(char)
+      let from = 0
+      while (from <= hay.length) {
+        const index = hay.indexOf(needle, from)
+        if (index < 0) return false
+        if (edge(index === 0 ? '' : hay[index - 1]) && edge(hay[index + needle.length] || '')) return true
+        from = index + 1
+      }
+      return false
+    }
+
+    // 待办属于哪个工作区：先看正文里的绝对路径（取最长匹配，父子工作区时落得更深），
+    // 再看条目里 M-… 主线 ID 在账本里登记的工作区；都没有时返回 null，交给「当前会话」兜底。
+    function workspaceForItem(items, item) {
+      const text = [item.title, item.detail, item.source].filter(Boolean).join('\n')
+      let best = null
+      for (const workspace of items) {
+        const path = normalizePath(workspace.path)
+        // 盘符根（C:）会命中盘上所有路径，不参与推断，留给「当前会话」兜底。
+        if (path === '' || !path.includes('/') || !pathInText(text, workspace.path)) continue
+        if (!best || path.length > normalizePath(best.path).length) best = workspace
+      }
+      if (best) return best
+      const found = /M-\d{4}-\d{2}-\d{2}-\d{2}/.exec(text)
+      const mainlines = Array.isArray(item.mainlines) ? item.mainlines : []
+      const entry = found ? mainlines.find(line => line && line.id === found[0]) : null
+      const ledger = normalizePath(entry && entry.workspace)
+      if (ledger === '') return null
+      let covered = null
+      for (const workspace of items) {
+        const path = normalizePath(workspace.path)
+        if (path === '' || !path.includes('/')) continue
+        if (!(ledger === path || ledger.startsWith(`${path}/`) || path.startsWith(`${ledger}/`))) continue
+        if (!covered || path.length > normalizePath(covered.path).length) covered = workspace
+      }
+      return covered
+    }
+
+    // 待办产生的工作区优先；否则用当前会话所在的工作区；都没有会话归属时退回第一个工作区。
+    function activeWorkspace(ctx, item) {
       const workspaces = ctx && typeof ctx.get === 'function' ? ctx.get('workspaces') : null
       const store = workspaces && workspaces.list
       const snapshot = store && typeof store.getSnapshot === 'function' ? store.getSnapshot() : null
       const items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : []
       if (items.length === 0) return null
+      const guessed = item ? workspaceForItem(items, item) : null
+      if (guessed) return guessed
       const ui = ctx && typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : null
       const selection = ui && ui.selection && typeof ui.selection.getSnapshot === 'function'
         ? ui.selection.getSnapshot() : null
@@ -773,7 +823,7 @@ window.__ModuleLoader__.load({
     }
 
     async function startBoardTask(ctx, item) {
-      const workspace = activeWorkspace(ctx)
+      const workspace = activeWorkspace(ctx, item)
       if (!workspace) throw new Error('还没有工作区：先在左侧新建一个工作区，再点「开工」。')
       const sessions = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : null
       if (!sessions || typeof sessions.create !== 'function' || typeof sessions.using !== 'function') {
@@ -836,7 +886,7 @@ window.__ModuleLoader__.load({
         setNotice(null)
         setError(null)
         try {
-          const result = await startBoardTask(appCtx, item)
+          const result = await startBoardTask(appCtx, { ...item, mainlines: state.mainlines })
           const where = result.workspace.title || result.workspace.path || '当前工作区'
           setNotice(`已在新会话开始处理：${item.title}（${where}）`)
         } catch (cause) {
@@ -856,6 +906,10 @@ window.__ModuleLoader__.load({
         const key = item.fingerprint || item.title
         const disabled = busy === key || starting === key
         const editable = section.status === 'todo' || section.status === 'doing'
+        const target = editable ? activeWorkspace(appCtx, item) : null
+        const startTitle = target
+          ? `把这条待办带进新会话，在「${target.title || target.path}」开工`
+          : '把这条待办带进新会话，立即开始处理'
         const meta = [item.date, item.source ? `来源 ${item.source}` : '', item.fingerprint].filter(Boolean).join(' · ')
         return h('div', { key: `${section.title}-${index}-${key}`, style: S.row },
           h('span', { style: S.dot(item.open) }),
@@ -877,7 +931,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 style: S.boardStart,
                 disabled,
-                title: '把这条待办带进新会话，立即开始处理',
+                title: startTitle,
                 'aria-label': `开工：${item.title}`,
                 onClick: () => start(item),
               }, starting === key ? '建会话…' : '开工')
@@ -914,7 +968,7 @@ window.__ModuleLoader__.load({
 
       return h('div', null,
         h('div', { style: S.boardHint },
-          '待办 / 进行中按「已过期 → P1 → P2 → P3 → 未标注」分组；优先级、截止日或状态一改就写回看板。点「开工」会在当前工作区新建会话，并把标题、详情和来源作为首条任务发出去。'),
+          '待办 / 进行中按「已过期 → P1 → P2 → P3 → 未标注」分组；优先级、截止日或状态一改就写回看板。点「开工」会在待办所属的工作区新建会话（正文里认不出路径时用当前会话的工作区），并把标题、详情和来源作为首条任务发出去。'),
         error ? h('div', { style: S.error }, error) : null,
         notice ? h('div', { style: S.notice, role: 'status' }, notice) : null,
         sections.map(section => {
