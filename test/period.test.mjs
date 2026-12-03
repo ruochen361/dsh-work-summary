@@ -23,7 +23,7 @@ const ctx = {
   inject: () => () => {},
   logger: { info: () => {}, warn: () => {} },
 }
-apply(ctx, { reportDir: dataDir, workspace: workDir, scheduleEnabled: false })
+apply(ctx, { reportDir: dataDir, workspace: workDir, scheduleEnabled: false, index: { enabled: false } })
 
 const daily = (day, index) => [
   `# 工作日报 · ${day}`,

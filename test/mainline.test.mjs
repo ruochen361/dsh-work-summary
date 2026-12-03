@@ -29,7 +29,7 @@ const ctx = {
   },
   logger: { info: () => {}, warn: (message) => console.log('WARN', message) },
 }
-apply(ctx, { reportDir: data })
+apply(ctx, { reportDir: data, index: { enabled: false } })
 await new Promise(resolve => setTimeout(resolve, 80))
 
 const save = tools.find(tool => tool.name === 'daily_report_save')

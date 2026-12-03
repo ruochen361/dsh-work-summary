@@ -181,6 +181,7 @@ apply({
   reportDir: data,
   workspace: wsA,
   scheduleEnabled: false,
+  index: { enabled: false },
 })
 
 const collect = tools.find(item => item.name === 'daily_report_collect')

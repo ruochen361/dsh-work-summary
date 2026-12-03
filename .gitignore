@@ -20,6 +20,10 @@ _归档/
 _日志/
 settings.json
 docs/ROADMAP.md
+index.db
+index.db-wal
+index.db-shm
+index.db.bad-*
 
 # 探针 / 测试临时目录
 _probe/
@@ -30,3 +34,4 @@ test/.tmp-workspace/
 test/.tmp-mainline/
 test/.tmp-usage/
 test/.tmp-push/
+test/.tmp-index/

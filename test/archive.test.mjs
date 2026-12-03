@@ -24,6 +24,7 @@ function boot(reportDir, workspace) {
     workspace,
     logDir: join(root, 'logs'),
     scheduleEnabled: false,
+    index: { enabled: false },
   })
   const collect = tools.find(item => item.name === 'daily_report_collect')
   assert.ok(collect, 'daily_report_collect 应已注册')

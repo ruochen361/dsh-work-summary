@@ -25,6 +25,7 @@ function boot(config = {}) {
     workspace: join(root, 'work'),
     scheduleEnabled: false,
     ...config,
+    index: { enabled: false },
   })
   const save = tools.find(item => item.name === 'daily_report_save')
   assert.ok(save, 'daily_report_save 应已注册')

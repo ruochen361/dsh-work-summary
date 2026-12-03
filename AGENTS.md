@@ -17,12 +17,14 @@
 | 路径 | 作用 |
 |---|---|
 | `index.js` | Host：工具、校验、HTTP、计划任务、周期区间解析 |
+| `index-db.js` | 本地 SQLite 索引（`<reportDir>/index.db`）：schema、重建/对账、窗口查询、损坏隔离与降级；派生缓存，可删 |
 | `client.js` | 侧边栏面板与设置页 |
 | `scripts/collect-day.ps1` | 单日采集：从近两天有活动的 DSH 会话自动发现工作区，多根扫描改动 / Git / 产物；写 `_源数据/YYYY-MM-DD.md`；超过 60 个按季度归档到 `_归档` |
 | `scripts/collect-range.ps1` | 区间采集，写 `_源数据/周期-from_to.md` |
 | `scripts/push-to-board.ps1` | 日报/周报/月报的末节推看板，按指纹去重；也可改条目优先级/截止日/状态 |
 | `PROMPT.md` | 日报/周期正文规则，运行期读取 |
 | `test/route.test.mjs` | 假 ctx 驱动 Host：工具、路由、计划任务、参数校验、热力图统计、看板写回 |
+| `test/index.test.mjs` | 本地索引：重建等价、新增/改写/删除增量对账、损坏三件套隔离、禁用回退、写后 upsert |
 | `test/push.test.mjs` | 推看板：`- [ ]` 勾选框剥离、`[x]`/`✅` 跳过、旧污染条目查重、重复推送幂等 |
 | `test/period.test.mjs` | 周期聚合：四节、命名、offset、看板去重、主线按工作区分组与跨期受阻、拒绝非法区间 |
 | `test/quality.test.mjs` | 质量软校验：空话/缺证据仍落盘、正常日报零提醒、阈值配置 |
@@ -39,9 +41,10 @@
 ## 命令
 
 ```powershell
-npm run check                      # node --check index.js && node --check client.js
-npm test                           # stats + markdown + workspace + mainline + board-start + route + push + period + quality + archive + usage 十二份测试
+npm run check                      # node --check index.js && node --check index-db.js && node --check client.js
+npm test                           # stats + markdown + workspace + mainline + board-start + route + index + push + period + quality + archive + usage 十三份测试
 node test/stats.test.mjs           # 单跑（纯客户端，不启动 pwsh）
+node test/index.test.mjs           # 单跑（node:sqlite 不可用时自动 SKIP）
 node test/markdown.test.mjs        # 单跑（纯客户端，不启动 pwsh）
 node test/workspace.test.mjs       # 单跑（启动 pwsh + zstd 造会话文件）
 node test/mainline.test.mjs        # 单跑（启动 pwsh 采集第 7 节）
@@ -54,7 +57,7 @@ node test/board-start.test.mjs     # 单跑
 node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件）
 ```
 
-测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-usage`、`test/.tmp-push` 与 `_probe` 作为临时根，不要指向真实的 `~/.dsh/dsh-work-summary`。
+测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-index` 与 `_probe` 作为临时根，不要指向真实的 `~/.dsh/dsh-work-summary`。
 
 ## 编码约定
 
@@ -69,6 +72,7 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 - 看板「开工」是纯客户端：先按条目正文里的绝对路径（最长匹配，父子工作区落得更深）或主线 ID 在 `_主线.md` 登记的工作区选会话根，推断不出才用当前会话的工作区、再退第一个；然后 `sessions.create` → `sessions.using` 里 `session.prompt(..., 'queue')` 确认发送成功 → `uiWorkspace.openSession`；不改 Host 路由与看板文件。
 - 工作区不靠登记：`collect-day.ps1` 从 `session.v4.jsonl.zstd` 的 `cwd` 自动发现近两天有活动的根，工作区数量上限 12、单区文件 400、仓库 12、目录 20000；只精确忽略 `HOME` 本身（家目录下的项目仍可发现），`_工作区.md` 只用于别名（`- <绝对路径> = <显示名>`）与忽略（`- <绝对路径>`），`<!-- -->` 注释块不生效；`settings.json` 的 `workspace` 是额外固定的根，可留空，但显式也不接受盘符根。子工作区从父区扫描中剪掉，避免重复计数。
 - 计划任务按标题识别。日报的 `findOwnTask` 会排除提示词含 `work_summary_period` 的任务；周期提示词不要写 `dsh-work-summary`，否则可能被日报认领。
+- 本地索引是派生缓存：`index.db`（含 `-wal`/`-shm`）可随时删除，`/state` 必须能自动重建。索引失败只写日志并回退文件路径，不得阻断日报/周期落盘。索引表结构/解析口径变化时升 `INDEX_SCHEMA_VERSION` 或 `INDEX_PARSER_VERSION`，让旧库自动重建而不是原地迁移。
 - 测试与脚本不得写入真实数据目录；临时文件放 `test/`、`_probe/`，并确认已在 `.gitignore` 中。
 
 ## 改动流程
@@ -87,4 +91,5 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 - 数据文件命名：`日报-YYYY-MM-DD.md`、`周报-from_to.md`、整月 `月报-YYYY-MM.md`、非整月 `月报-from_to.md`、自定义 `周期-from_to.md`。
 - 源数据归档：`_源数据` 只保留最近 60 个 `.md`；更旧的按数据日期分季度写入 `_归档/YYYY-QN.zip`，成功校验条目后才删原文件，失败只记一行且不阻断采集。
 - 工作区：采集窗口是「日历日 D-1 ~ D」两个自然日；源数据第 0 节列出发现的工作区（名字、路径、会话数、工具调用数、当日改动文件数），Host 解析成 `workspaces` 随采集结果返回；页面只读展示，不提供编辑。
+- 本地索引：`index-db.js` 在 `<reportDir>/index.db` 建 reports/periods/report_mainlines/meta 四表；`readState` 每次 `/state` 先按文件集对账（新增/删除增量，91/40 窗口 stat），索引不可用时回退 `readStateFromFiles`。`daily_report_save` / `work_summary_period` 写盘后 upsert；设置切换 `reportDir` 前关闭旧目录连接。
 - 投入统计：`collect-day.ps1` 写源数据 `## 3.5 投入统计（token / 时间）`，`collect-range.ps1` 汇总为 `## 13. 投入（token / 时间，区间）`；两处都带 `<!-- dsh-usage -->` / `<!-- dsh-usage-range -->` 机器可读行。口径：活跃间隔封顶 5 分钟且多会话并集、模型取回复流首末、工具调用单次封顶 10 分钟、`ask_user_question` 与 `plugin_manager` 单列「等你确认」；token 只认 `assistant/message.usage`。Host 用 `parseUsageComment` 透出 `usage` / `usageLine`，正文漏写时只软提醒。

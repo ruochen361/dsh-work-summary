@@ -1,6 +1,6 @@
 {
   "name": "dsh-work-summary",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Daily, weekly and monthly work reports for DeepSeek Harness: collect traces, write and validate reports, push next actions onto the board.",
   "repository": {
     "type": "git",
@@ -19,6 +19,7 @@
   },
   "files": [
     "index.js",
+    "index-db.js",
     "client.js",
     "cordis.patch.yml",
     "scripts",
@@ -42,8 +43,8 @@
     "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "scripts": {
-    "test": "node test/args.test.mjs && node test/stats.test.mjs && node test/markdown.test.mjs && node test/workspace.test.mjs && node test/mainline.test.mjs && node test/board-start.test.mjs && node test/route.test.mjs && node test/period.test.mjs && node test/quality.test.mjs && node test/archive.test.mjs && node test/usage.test.mjs",
-    "check": "node --check index.js && node --check client.js"
+    "test": "node test/args.test.mjs && node test/stats.test.mjs && node test/markdown.test.mjs && node test/workspace.test.mjs && node test/mainline.test.mjs && node test/board-start.test.mjs && node test/route.test.mjs && node test/index.test.mjs && node test/push.test.mjs && node test/period.test.mjs && node test/quality.test.mjs && node test/archive.test.mjs && node test/usage.test.mjs",
+    "check": "node --check index.js && node --check index-db.js && node --check client.js"
   },
   "dsh": {
     "bundle": {

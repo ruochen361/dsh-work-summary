@@ -43,7 +43,7 @@ plugin_manager install_bundle dsh-work-summary
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `reportDir` | `~/.dsh/dsh-work-summary` | 日报、看板、源数据、日志 |
+| `reportDir` | `~/.dsh/dsh-work-summary` | 日报、看板、源数据、日志、可删的 `index.db` |
 | `workspace` | 空 | 额外固定扫描的工作区根；留空只按 DSH 会话自动发现 |
 | `scheduleTime` / `scheduleTimeZone` | `23:00` / `Asia/Shanghai` | 日报时间；时区也用于判断「今天」 |
 | `weekScheduleTime` | `01:00` | 周报时间（每周一，生成上一周） |
@@ -52,6 +52,7 @@ plugin_manager install_bundle dsh-work-summary
 | `pushOnSave` | `true` | 日报保存后是否自动推看板 |
 | `quality.minEvidence` | `3` | 日报软校验要求的最少路径/提交号引用数 |
 | `mainline.stallDays` | `3` | 主线连续多少天零产出算「受阻」 |
+| `index.enabled` | `true` | 本地 SQLite 索引开关；`false` 强制走文件读取便于排障 |
 | `pwsh` / `timeoutMs` | `pwsh` / `240000` | PowerShell 与单次超时 |
 
 ## 数据布局
@@ -67,14 +68,15 @@ plugin_manager install_bundle dsh-work-summary
 ├── _源数据/          # 采集底稿，只保留最近 60 个
 ├── _归档/            # 更旧源数据按季度打包，含索引.md
 ├── _日志/
+├── index.db           # 派生索引，可随时删除后自动重建
 └── settings.json
 ```
 
 ## 开发
 
 ```bash
-npm run check   # node --check index.js / client.js
-npm test        # 假 ctx 驱动工具、路由、计划任务、周期聚合、质量软校验、归档、工作区发现、主线账本与看板开工
+npm run check   # node --check index.js / index-db.js / client.js
+npm test        # 假 ctx 驱动工具、路由、计划任务、周期聚合、质量软校验、归档、工作区发现、主线账本、索引与看板开工
 ```
 
 测试会启动 `pwsh`，在受限沙箱里需完整权限。仓库：`index.js`（Host）、`client.js`（侧边栏）、`scripts/*.ps1`（采集/看板）、`PROMPT.md`（正文规则）。

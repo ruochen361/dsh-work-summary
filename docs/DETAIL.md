@@ -2,7 +2,7 @@
 
 把「定时写工作日报」扩展成日报、周报、月报三条流水线：采集、校验、写盘、推看板由工具确定性地完成，模型只负责写正文。
 
-运行期数据都放在 `~/.dsh/dsh-work-summary`（Windows：`%USERPROFILE%\.dsh\dsh-work-summary`）：日报、周报/月报、看板、`_主线.md`、`_工作区.md`、`_源数据`、`_归档`、`_日志`、`settings.json`。首次激活时自动创建，目录可在设置页改；代码与提示词随插件仓库走。
+运行期数据都放在 `~/.dsh/dsh-work-summary`（Windows：`%USERPROFILE%\.dsh\dsh-work-summary`）：日报、周报/月报、看板、`_主线.md`、`_工作区.md`、`_源数据`、`_归档`、`_日志`、`settings.json`，以及可随时删除的派生索引 `index.db`。首次激活时自动创建，目录可在设置页改；代码与提示词随插件仓库走。
 
 ## 它提供什么
 
@@ -128,6 +128,16 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 
 新建的周报 / 月报任务从下一个触发点开始，不会补跑刚过去的周期；要补当期报告，直接手动调一次 `work_summary_period`。
 
+## 本地索引
+
+`readState` 默认走 `<reportDir>/index.db`，把最近 91 份日报与 40 份周报/月报的结构化字段缓存下来；`/state` 仍然只回这些窗口的正文，全量只回一条 `index` 摘要，不把全部正文塞进路由。索引是派生缓存，删掉 `index.db`（含 `-wal` / `-shm`）后下一次 `/state` 会自动重建，页面数据不变。
+
+- 表结构：`reports`（日期、路径、大小、mtime、行数、产出数、强度分、证据数、标题 JSON、正文）、`periods`（文件、类型、区间、大小、mtime、正文）、`report_mainlines`（日报日期 + 主线 ID，外键级联）、`meta`（schema / parser 版本、文件集、最近重建/对账时间）。
+- 对账：每次 `/state` 先 `readdir` 比对文件名集合；新增文件按内容 upsert，删除文件删行；91/40 窗口内 stat 变化才重读。窗口外的老文件不读正文，避免全量扫描。外部改写但 `mtime` 与大小都不变时不保证立刻发现，这是 R13 接受的边界。
+- 写入：`daily_report_save` 与 `work_summary_period` 先在文件系统落盘，成功后再 upsert 索引；索引失败只写运行日志并让 `/state` 回退文件读取，不会让日报/周期保存失败。同一文件并发保存时按 `mtime` 守卫，旧内容不覆盖新内容。
+- 降级：`node:sqlite` 不可用、数据库损坏、`reportDir` 只读或 `index.enabled=false` 时，`/state` 走原来的逐文件读取，返回 `index.mode = "files"` 与原因；损坏库会被改名为 `index.db.bad-<时间>`（连同 `-wal` / `-shm`），不会阻塞页面。可用 `DSH_WORK_SUMMARY_DISABLE_SQLITE=1` 强制验证降级路径。
+- `/state` 返回的 `index` 形如 `{ mode: "sqlite", totalReports, totalPeriods, firstDate, lastDate, rebuiltAt, rebuildMs, reconcileMs }`；`mode: "files"` 时带 `reason`。
+
 ## 侧边栏页面
 
 插件带一个浏览器半（`client.js`，由 `package.json` 的 `dsh.client` 声明）：在左侧栏注册「日报」入口，点击后在主区打开同名页面，不必切换会话。
@@ -136,7 +146,7 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 - 看板按「待办 / 进行中 / 已完成 / 已放弃」分节展示；待办与进行中再按「已过期 → P1 → P2 → P3 → 未标注」分组，组内按截止日升序、无截止日排最后，同截止日再按日期倒序。每行显示日期、来源、`#h` 指纹与详情，右侧可直接改优先级、截止日、状态，改完立即写回；待办 / 进行中还带「开工」，在当前工作区新建会话并把这条待办发过去。
 - 「设置」标签可以改日报文件目录、额外工作区根、日报 / 周报 / 月报的触发时间、临时暂停或恢复投递、改运行日志目录：读写走 `GET|POST /dsh-work-summary/schedule`，POST body 为 `{"reportDir":"D:\\reports"}`、`{"time":"HH:MM"}`、`{"active":true|false}`、`{"weekTime":"HH:MM"}`、`{"weekActive":true|false}`、`{"monthTime":"HH:MM"}`、`{"monthActive":true|false}`、`{"workspace":"D:\\projects"}` 或 `{"logDir":"D:\\logs"}`（logDir 空串表示回落到默认目录）。工作区不用登记，采集时从近两天有活动的 DSH 会话自动发现；输入框只是额外固定的根，留空表示只自动发现，页面下方只读列出最近一次采集发现的工作区。
 - 日报时间以那条任务的 rrule 为唯一真源：设置页直接 `schedule.edit` 改 `timing`，不写 YAML，也不另存配置，所以重启后不会被 `scheduleTime` 默认值盖回去（它只在需要新建任务时用一次）。周报 / 月报的时间与启停额外落到 `settings.json`，重启时再对齐任务，任务被删也能重建。
-- 页面数据由 Host 的路由提供：`GET /dsh-work-summary/state`（看板全文 + 最近 91 份日报正文 + 最近 40 份周报/月报 + `mainlines` 主线视图，`cache-control: no-store`）、`POST /dsh-work-summary/board`（看板写回）与上面那条设置路由。每份日报额外带 `lines`（非空行数）、`outputs`（第三节「结果与产出」里的表格行或列表项数）和 `score = lines + outputs * 3`，顶层带 `today`（按 `scheduleTimeZone` 算的当天）。
+- 页面数据由 Host 的路由提供：`GET /dsh-work-summary/state`（看板全文 + 最近 91 份日报正文 + 最近 40 份周报/月报 + `mainlines` 主线视图 + `index` 索引摘要，`cache-control: no-store`）、`POST /dsh-work-summary/board`（看板写回）与上面那条设置路由。每份日报额外带 `lines`（非空行数）、`outputs`（第三节「结果与产出」里的表格行或列表项数）和 `score = lines + outputs * 3`，顶层带 `today`（按 `scheduleTimeZone` 算的当天）。
 - 日报与周期正文仍然只读；看板页的写入口只改条目元数据 / 状态，不动正文。命令行等价操作是 `push-to-board.ps1 -Done/-Drop/-Update`。「开工」只新建会话并发送任务，不修改看板文件。
 
 ## 看板写回
@@ -200,6 +210,8 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 | `monthScheduleEnabled` / `monthScheduleTime` | `true` / `01:00` | 月报任务启停与触发时间（1 号生成上月） |
 | `monthScheduleTitle` | `每月工作月报` | 月报任务标题，也是识别依据 |
 | `logDir` | `<reportDir>\_日志` | 运行日志目录；设置页改它，留空用默认 |
+| `index.enabled` | `true` | 是否使用本地 SQLite 索引；改成 `false` 强制走逐文件读取，便于排障 |
+| `index.retryMs` | `30000` | 索引打开/对账失败后的冷却时间；期间 `/state` 直接走文件读取 |
 
 ## 运行日志
 
@@ -239,6 +251,8 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 | 文件 | 用途 |
 |---|---|
 | `AGENTS.md` | 给编码代理的项目约定：结构、命令、日期与时区、校验与发版流程 |
+| `index-db.js` | 本地 SQLite 索引：schema、重建/对账、窗口查询、损坏隔离与降级；派生缓存，可删 |
+| `test/index.test.mjs` | 本地索引：重建等价、新增/改写/删除增量对账、损坏三件套隔离、禁用回退、写后 upsert |
 | `README.md` | GitHub 首页的简短版：功能、安装、工具、常用配置、数据布局 |
 | `test/workspace.test.mjs` | 工作区发现：自动发现、`_工作区.md` 别名与忽略、父子去重、无会话回退 |
 | `test/mainline.test.mjs` | 主线账本：落盘生成、旧 ID 复用不重复、未知旧 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留 |
@@ -254,11 +268,11 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 | `test/markdown.test.mjs` | 正文表格：表头合成、对齐、列裁剪补空、转义竖线、无分隔行回退纯文本 |
 
 ```powershell
-npm run check   # node --check index.js / client.js
-npm test        # 九份测试串行跑
+npm run check   # node --check index.js / index-db.js / client.js
+npm test        # 十三份测试串行跑
 ```
 
-测试会启动 `pwsh`；受限沙箱可能因命名管道拒绝访问，需要完整权限。`test/markdown.test.mjs` 与 `test/stats.test.mjs` 是纯客户端，不启动 `pwsh`，可以单独跑。测试只写 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline` 与 `_probe` 临时根，不碰真实数据目录。`mainline.test.mjs` 的 `pwsh` 子进程用 `stdio: 'inherit'`，在受限沙箱里也能跑（采集日志会直接打到终端）。
+测试会启动 `pwsh`；受限沙箱可能因命名管道拒绝访问，需要完整权限。`test/markdown.test.mjs` 与 `test/stats.test.mjs` 是纯客户端，不启动 `pwsh`，可以单独跑；`test/index.test.mjs` 在 `node:sqlite` 不可用时自动 SKIP。测试只写 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-index`、`test/.tmp-usage`、`test/.tmp-push` 与 `_probe` 临时根，不碰真实数据目录。`mainline.test.mjs` 的 `pwsh` 子进程用 `stdio: 'inherit'`，在受限沙箱里也能跑（采集日志会直接打到终端）。
 
 ## 限制
 
@@ -267,3 +281,4 @@ npm test        # 九份测试串行跑
 - 调用脚本走 `pwsh -Command`，命令开头固定把 `[Console]::OutputEncoding` 与 `$OutputEncoding` 设为 UTF-8。管道重定向下 pwsh 默认按系统 ANSI（936）写 stdout，Node 按 utf8 解码就会得到乱码，`已写入 N 条` 这类中文输出将解析失败；改动这行前请先跑一次 `daily_report_board show` 确认中文正常。
 - 计划任务只在 Host 运行时投递；关闭插件前请先停掉或改回插件自建的任务，否则投递到的会话会调用不到工具。
 - 日报只看文件与会话痕迹，线下工作仍需手动补一句。
+- 本地索引只保证窗口内的读取加速，不是检索：关键词全文搜索与跨全量统计留给 R14；索引损坏时 `/state` 会回退文件读取，必要时直接删 `index.db` 即可。

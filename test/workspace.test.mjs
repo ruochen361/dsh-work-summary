@@ -167,6 +167,7 @@ apply({
   workspace: wsA,
   logDir: join(root, 'logs'),
   scheduleEnabled: false,
+  index: { enabled: false },
 })
 const collect = tools.find(item => item.name === 'daily_report_collect')
 const result = await collect.execute({ date: today, sessions: false }, {})

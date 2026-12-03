@@ -150,7 +150,7 @@ const ctx = {
   logger: { info: () => {}, warn: (message) => console.log('WARN', message) },
 }
 
-apply(ctx, { reportDir: 'F:\\dsh_plugins\\_probe\\data' })
+apply(ctx, { reportDir: 'F:\\dsh_plugins\\_probe\\data', index: { enabled: false }, mainline: { stallDays: 3650 } })
 await new Promise(resolve => setTimeout(resolve, 60))
 
 console.log('tools =', tools.map(item => item.name).join(','))

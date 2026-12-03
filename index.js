@@ -17,6 +17,12 @@ import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promise
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  closeIndex,
+  ensureIndex,
+  indexPeriod,
+  indexReport,
+} from './index-db.js'
 
 export const name = 'dsh-work-summary'
 export const inject = ['tools']
@@ -74,6 +80,11 @@ const DEFAULTS = {
   mainline: { stallDays: 3 },
   /** 运行日志目录；留空表示 `<reportDir>\_日志`。设置页改的是这个键。 */
   logDir: '',
+  /**
+   * 本地 SQLite 索引：`<reportDir>/index.db`，派生缓存，删掉自动重建。
+   * 默认开；`enabled:false` 或 `DSH_WORK_SUMMARY_DISABLE_SQLITE=1` 时回退逐文件扫描。
+   */
+  index: { enabled: true, retryMs: 30000 },
 }
 
 /** 日报固定小节，顺序即写入顺序。 */
@@ -128,7 +139,35 @@ function resolveConfig(config) {
   for (const key of ['weekScheduleEnabled', 'monthScheduleEnabled']) {
     if (typeof saved[key] === 'boolean') merged[key] = saved[key]
   }
+  merged.index = indexOptions(merged)
   return merged
+}
+
+/**
+ * 归一化索引配置。`resolveConfig` 是浅合并，index 不在这里补默认值会被整体替换掉。
+ * 也接受 `index.enabled` 这种扁平键，方便命令行/测试直接覆盖。
+ * @param {Record<string, unknown>} config - 已合并的配置或原始 config。
+ * @returns {{ enabled: boolean, retryMs: number }} 索引选项。
+ */
+function indexOptions(config) {
+  const raw = config?.index && typeof config.index === 'object' ? config.index : {}
+  const enabled = raw.enabled ?? config?.['index.enabled'] ?? true
+  const retryMs = Number(raw.retryMs ?? config?.['index.retryMs'] ?? 30000)
+  return {
+    enabled: enabled !== false,
+    retryMs: Number.isFinite(retryMs) && retryMs >= 0 ? retryMs : 30000,
+  }
+}
+
+/** 把索引配置附加到 config 上，传给 index-db；不改变全局 DEFAULTS。 */
+function withIndexConfig(config) {
+  return {
+    ...config,
+    index: indexOptions(config),
+    onWarn: (message) => {
+      void logLine(config, 'warn', message)
+    },
+  }
 }
 
 /**
@@ -1390,40 +1429,43 @@ function parseWorkspaceTable(text) {
   return out
 }
 
-async function readState(config) {
-  const board = await readBoard(config.reportDir)
-  const lines = board.text.split(/\r?\n/).map(line => line.trim())
-  let names = []
-  try {
-    names = (await readdir(config.reportDir)).filter(name => /^日报-\d{4}-\d{2}-\d{2}\.md$/.test(name))
-  } catch {
-    names = []
-  }
-  const reports = []
-  for (const name of names.sort().reverse().slice(0, 91)) {
-    try {
-      const content = await readFile(join(config.reportDir, name), 'utf8')
-      const stats = heatStats(content)
-      reports.push({
-        date: name.slice(3, 13),
-        file: name,
-        size: Buffer.byteLength(content, 'utf8'),
-        lines: stats.lines,
-        outputs: stats.outputs,
-        score: stats.score,
-        content,
-      })
-    } catch {
-      // 单篇读不了就跳过，不让整个页面失败
+/** 周期报告的文件名前缀 → kind。索引与文件路径共用，避免两处规则漂移。 */
+function periodKindOf(name) {
+  return name.startsWith('周报') ? 'week' : name.startsWith('月报') ? 'month' : 'custom'
+}
+
+/** 周期报告展示用的区间标签，保持旧页面格式（`YYYY-MM-DD ~ YYYY-MM-DD`）。 */
+function periodLabel(name) {
+  return name.replace(/^(?:周报|月报|周期)-/, '').replace(/\.md$/, '').replace('_', ' ~ ')
+}
+
+/** 正文里的二级标题；索引存 JSON，R14 搜索/跳转用得到。 */
+function headingsOf(content) {
+  return [...String(content).matchAll(/^##\s+(.+)$/gm)].map(match => match[1].trim())
+}
+
+/** 索引解析回调：数据库层不 import 本文件，解析口径只在这里定义一次。 */
+const INDEX_PARSERS = {
+  report(content) {
+    const stats = heatStats(content)
+    return {
+      ...stats,
+      evidenceCount: evidenceRefs(content).size,
+      headings: headingsOf(content),
+      mainlines: parseReportMainlines(content),
     }
-  }
-  const periods = []
-  let periodNames = []
-  try {
-    periodNames = (await readdir(config.reportDir)).filter(name => /^(?:周报|月报|周期)-.+\.md$/.test(name))
-  } catch {
-    periodNames = []
-  }
+  },
+  period(content, name) {
+    return {
+      kind: periodKindOf(name),
+      period: periodLabel(name),
+      headings: headingsOf(content),
+    }
+  },
+}
+
+/** 页面数据里与索引无关的公共部分：工作区、主线、看板计数。 */
+async function readStateExtras(config, board) {
   // 工作区清单以最近一份源数据为准：它由采集脚本从 DSH 会话里算出来，页面只读展示。
   let workspaces = []
   let workspaceSource = null
@@ -1445,15 +1487,52 @@ async function readState(config) {
   } catch {
     mainlines = []
   }
-  for (const name of periodNames.sort().reverse().slice(0, 40)) {
+  return { workspaces, workspaceSource, mainlines }
+}
+
+/** 降级路径：完全按原来的逐文件读法，保证索引删掉/禁用时页面一模一样。 */
+async function readStateFromFiles(config, board, extras) {
+  const lines = board.text.split(/\r?\n/).map(line => line.trim())
+  let names = []
+  try {
+    names = (await readdir(config.reportDir)).filter(name => /^日报-\d{4}-\d{2}-\d{2}\.md$/.test(name))
+  } catch {
+    names = []
+  }
+  names.sort()
+  const reports = []
+  for (const name of [...names].reverse().slice(0, 91)) {
     try {
       const content = await readFile(join(config.reportDir, name), 'utf8')
-      const kind = name.startsWith('周报') ? 'week' : name.startsWith('月报') ? 'month' : 'custom'
-      const period = name.replace(/^(?:周报|月报|周期)-/, '').replace(/\.md$/, '').replace('_', ' ~ ')
+      const stats = heatStats(content)
+      reports.push({
+        date: name.slice(3, 13),
+        file: name,
+        size: Buffer.byteLength(content, 'utf8'),
+        lines: stats.lines,
+        outputs: stats.outputs,
+        score: stats.score,
+        content,
+      })
+    } catch {
+      // 单篇读不了就跳过，不让整个页面失败
+    }
+  }
+  let periodNames = []
+  try {
+    periodNames = (await readdir(config.reportDir)).filter(name => /^(?:周报|月报|周期)-.+\.md$/.test(name))
+  } catch {
+    periodNames = []
+  }
+  periodNames.sort()
+  const periods = []
+  for (const name of [...periodNames].reverse().slice(0, 40)) {
+    try {
+      const content = await readFile(join(config.reportDir, name), 'utf8')
       periods.push({
         file: name,
-        kind,
-        period,
+        kind: periodKindOf(name),
+        period: periodLabel(name),
         size: Buffer.byteLength(content, 'utf8'),
         content,
       })
@@ -1465,9 +1544,46 @@ async function readState(config) {
     reportDir: config.reportDir,
     today: dateInZone(config.scheduleTimeZone),
     updatedAt: new Date().toISOString(),
-    workspaces,
-    workspaceSource,
-    mainlines,
+    workspaces: extras.workspaces,
+    workspaceSource: extras.workspaceSource,
+    mainlines: extras.mainlines,
+    board: {
+      text: board.text,
+      open: board.open.length,
+      done: lines.filter(line => /^- \[x\]/i.test(line)).length,
+    },
+    reports,
+    periods,
+    totals: { reports: names.length, periods: periodNames.length },
+  }
+}
+
+/** 索引路径：只回窗口内的正文，总数/日期范围来自聚合值。 */
+async function readStateFromIndex(config, store, board, extras) {
+  const lines = board.text.split(/\r?\n/).map(line => line.trim())
+  const reports = store.recentReports(91).map(row => ({
+    date: row.date,
+    file: row.file,
+    size: row.size,
+    lines: row.lines,
+    outputs: row.outputs,
+    score: row.score,
+    content: row.content,
+  }))
+  const periods = store.recentPeriods(40).map(row => ({
+    file: row.file,
+    kind: row.kind,
+    period: row.period,
+    size: row.size,
+    content: row.content,
+  }))
+  return {
+    reportDir: config.reportDir,
+    today: dateInZone(config.scheduleTimeZone),
+    updatedAt: new Date().toISOString(),
+    workspaces: extras.workspaces,
+    workspaceSource: extras.workspaceSource,
+    mainlines: extras.mainlines,
     board: {
       text: board.text,
       open: board.open.length,
@@ -1476,6 +1592,39 @@ async function readState(config) {
     reports,
     periods,
   }
+}
+
+async function readState(config) {
+  const board = await readBoard(config.reportDir)
+  const extras = await readStateExtras(config, board)
+  const options = indexOptions(config)
+  let reason = options.enabled ? '' : '索引已禁用'
+  if (options.enabled) {
+    let store = null
+    try {
+      store = await ensureIndex(withIndexConfig(config), INDEX_PARSERS)
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error)
+    }
+    if (store) {
+      try {
+        // 每次 /state 都按文件集对账：新增/删除立即可见，窗口内的改动靠 stat。
+        await store.reconcile()
+        const payload = await readStateFromIndex(config, store, board, extras)
+        payload.index = { mode: 'sqlite', ...store.summary() }
+        return payload
+      } catch (error) {
+        reason = `索引读取失败：${error instanceof Error ? error.message : String(error)}`
+        // 连接可能已经坏了；不留在缓存里，下次 /state 重新打开。
+        await closeIndex(config.reportDir)
+      }
+    } else if (reason === '') {
+      reason = '索引不可用'
+    }
+  }
+  const payload = await readStateFromFiles(config, board, extras)
+  payload.index = { mode: 'files', reason }
+  return payload
 }
 
 /** 找出插件托管的那条日报任务：标题前缀或提示词特征都算。周期任务的提示词不含日报特征。 */
@@ -1828,6 +1977,13 @@ export function apply(ctx, rawConfig) {
       // 账本先写：即使后面推看板失败，主线状态也已经记下来了。
       if (blocks.length > 0) await writeFile(ledgerPath, ledgerMarkdown(merged), 'utf8')
       await writeFile(reportPath, withFooter, 'utf8')
+      // Markdown 已落盘，索引只是加速层；失败只记日志，不回滚日报。
+      await indexReport(withIndexConfig(config), INDEX_PARSERS, {
+        date,
+        file: `日报-${date}.md`,
+        path: reportPath,
+        content: withFooter,
+      })
 
       const shouldPush = args.push ?? config.pushOnSave
       let pushed = 0
@@ -1958,7 +2114,14 @@ export function apply(ctx, rawConfig) {
       const reportName = periodReportName(range)
       const reportPath = join(config.reportDir, reportName)
       await mkdir(config.reportDir, { recursive: true })
-      await writeFile(reportPath, withPeriodFooter(content, range, stamp), 'utf8')
+      const periodBody = withPeriodFooter(content, range, stamp)
+      await writeFile(reportPath, periodBody, 'utf8')
+      // 同日报：周期报告写盘后再更新索引，失败只记日志。
+      await indexPeriod(withIndexConfig(config), INDEX_PARSERS, {
+        file: reportName,
+        path: reportPath,
+        content: periodBody,
+      })
 
       const shouldPush = args.push ?? config.pushOnSave
       let pushed = 0
@@ -2224,6 +2387,9 @@ export function apply(ctx, rawConfig) {
               throw new Error('日报目录要写绝对路径，比如 D:\\reports')
             }
             await mkdir(value, { recursive: true })
+            const previousDir = config.reportDir
+            // 旧目录的连接必须先关：Windows 上 index.db 被占用时改名/删除都会失败。
+            if (previousDir !== value) await closeIndex(previousDir)
             await writeSettings({ reportDir: value })
             config.reportDir = value
             await logLine(config, 'info', `日报目录改为 ${value}（日报、看板、源数据都写到这里）`)
