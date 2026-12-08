@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const ENDPOINT = '/dsh-work-summary/state'
     const SCHEDULE_ENDPOINT = '/dsh-work-summary/schedule'
     const BOARD_ENDPOINT = '/dsh-work-summary/board'
+    const MAINLINE_ENDPOINT = '/dsh-work-summary/mainline'
     // 4 档活跃度；0 档（无日报）用虚线边框表示，不占颜色。
     const HEAT_COLORS = [
       'rgba(47,158,68,.22)',
@@ -90,6 +91,10 @@ window.__ModuleLoader__.load({
         borderBottom: '1px solid rgba(127,127,127,.3)',
       },
       summaryTd: { padding: '4px 8px', borderBottom: '1px solid rgba(127,127,127,.12)', verticalAlign: 'top' },
+      summaryClose: {
+        border: '1px solid rgba(127,127,127,.3)', background: 'transparent', color: 'inherit',
+        borderRadius: 6, padding: '0 8px', fontSize: 11.5, lineHeight: '20px', fontFamily: 'inherit',
+      },
       statusChip: (status) => ({
         display: 'inline-block', padding: '0 6px', borderRadius: 5, fontSize: 11, lineHeight: '18px', whiteSpace: 'nowrap',
         color: status === '受阻' ? '#d14343' : status === '完成' ? '#2f9e44' : status === '放弃' ? 'inherit' : '#1971c2',
@@ -625,10 +630,51 @@ window.__ModuleLoader__.load({
       return parts[parts.length - 1] || text || '（未标注）'
     }
 
-    /** 日报页顶部的主线面板：只读 `_主线.md` 账本，先列未清，受阻排前面。 */
-    function MainlinePanel({ mainlines, today }) {
+    /**
+     * 日报页顶部的主线面板：读 `_主线.md` 账本视图，先列未清，受阻排前面。
+     * 未清的行可以直接收口（POST /dsh-work-summary/mainline），不必补写当天日报。
+     */
+    function MainlinePanel({ mainlines, today, onChanged }) {
       const all = mainlines || []
       const open = all.filter(item => item.status !== '完成' && item.status !== '放弃')
+      const [closing, setClosing] = useState(null)
+      const [notice, setNotice] = useState(null)
+      const [error, setError] = useState(null)
+
+      const close = useCallback(async (item) => {
+        setClosing(item.id)
+        setNotice(null)
+        setError(null)
+        let done = ''
+        try {
+          const response = await fetch(MAINLINE_ENDPOINT, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: item.id }),
+          })
+          const payload = await response.json()
+          if (!response.ok) throw new Error(payload && payload.error ? payload.error : `HTTP ${response.status}`)
+          const already = payload && payload.changed === false
+          const move = already
+            ? `${item.id} 已经是「${payload.status || '完成'}」`
+            : `已收口 ${item.id}：${payload.previousStatus || item.status} → ${payload.status || '完成'}`
+          done = payload && payload.closedAt ? `${move}（收口 ${payload.closedAt}）` : move
+          setNotice(done)
+        } catch (cause) {
+          setError(`收口失败：${cause && cause.message ? cause.message : String(cause)}`)
+          setClosing(null)
+          return
+        }
+        // 账本已经改了，刷新失败不能说成「收口失败」，否则用户会以为要重试。
+        try {
+          if (onChanged) await onChanged()
+        } catch (cause) {
+          setError(`${done}，但列表刷新失败：${cause && cause.message ? cause.message : String(cause)}；稍后刷新页面即可`)
+        } finally {
+          setClosing(null)
+        }
+      }, [onChanged])
+
       if (all.length === 0) {
         return h('div', { style: S.summaryPanel },
           h('div', { style: S.summaryHead }, h('span', { style: S.summaryTitle }, '主线')),
@@ -646,12 +692,14 @@ window.__ModuleLoader__.load({
           h('span', { style: S.summaryTitle }, '主线'),
           h('span', { style: S.muted }, `未清 ${open.length} 条 / 共 ${all.length} 条 · 截至 ${today}`),
         ),
+        notice ? h('div', { style: S.notice }, notice) : null,
+        error ? h('div', { style: S.error }, error) : null,
         rows.length === 0
           ? h('div', { style: S.muted }, '所有主线都已收尾。')
           : h('div', { style: { overflowX: 'auto' } },
             h('table', { style: S.summaryTable },
               h('thead', null, h('tr', null,
-                ['主线', '工作区', '状态', '最近产出', '挂起'].map(label => h('th', { key: label, style: S.summaryTh }, label)))),
+                ['主线', '工作区', '状态', '最近产出', '收口', '挂起'].map(label => h('th', { key: label, style: S.summaryTh }, label)))),
               h('tbody', null, rows.map(item => h('tr', { key: item.id },
                 h('td', { style: S.summaryTd },
                   h('div', { style: { fontWeight: 600 } }, item.title),
@@ -659,13 +707,22 @@ window.__ModuleLoader__.load({
                 h('td', { style: S.summaryTd, title: item.workspace || '' }, workspaceLeaf(item.workspace)),
                 h('td', { style: S.summaryTd }, h('span', { style: S.statusChip(item.status) }, item.status)),
                 h('td', { style: S.summaryTd }, item.lastOutput || '—'),
+                h('td', { style: S.summaryTd }, item.closedAt
+                  ? item.closedAt
+                  : h('button', {
+                    type: 'button',
+                    style: S.summaryClose,
+                    disabled: closing === item.id,
+                    title: `把 ${item.id} 收口为「完成」：只改 _主线.md，不写日报`,
+                    onClick: () => close(item),
+                  }, closing === item.id ? '收口中…' : '收口')),
                 h('td', { style: S.summaryTd }, item.stallDays ? `${item.stallDays} 天` : '—'),
               )))),
           ),
       )
     }
 
-    function ReportsView({ state, focus, onFocusDone }) {
+    function ReportsView({ state, focus, onFocusDone, onChanged }) {
       const reports = state.reports || []
       const [selected, setSelected] = useState(reports.length > 0 ? reports[0].file : null)
       useEffect(() => {
@@ -680,12 +737,12 @@ window.__ModuleLoader__.load({
       const current = reports.find(report => report.file === selected)
       if (reports.length === 0) {
         return h('div', null,
-          h(MainlinePanel, { mainlines: state.mainlines, today: state.today }),
+          h(MainlinePanel, { mainlines: state.mainlines, today: state.today, onChanged }),
           h('div', { style: S.empty }, '这个目录里还没有日报。'),
         )
       }
       return h('div', null,
-        h(MainlinePanel, { mainlines: state.mainlines, today: state.today }),
+        h(MainlinePanel, { mainlines: state.mainlines, today: state.today, onChanged }),
         h('div', { style: S.split },
           h('div', { style: S.list }, reports.map(report => h('button', {
             key: report.file,
@@ -1466,7 +1523,7 @@ window.__ModuleLoader__.load({
         error ? h('div', { style: S.error }, error) : null,
         tab === 'settings' ? h(SettingsView)
           : !state ? (error ? null : h('div', { style: S.empty }, '加载中…'))
-            : tab === 'reports' ? h(ReportsView, { state, focus: focusDate, onFocusDone: clearFocus })
+            : tab === 'reports' ? h(ReportsView, { state, focus: focusDate, onFocusDone: clearFocus, onChanged: load })
               : tab === 'periods' ? h(PeriodsView, { state })
                 : tab === 'stats' ? h(StatsView, {
                   state,

@@ -108,4 +108,18 @@ assert.ok(panelText.indexOf('日报主线面板') < panelText.indexOf('周期聚
 assert.doesNotMatch(panelText, /已收尾的交付/, '完成的主线不列在面板里')
 const emptyPanel = collectText(MainlinePanel({ today: '2026-11-27', mainlines: [] }))
 assert.match(emptyPanel, /_主线\.md/, '没有账本时提示怎么生成')
+
+// 收口入口：每条未清主线一个「收口」按钮，点击走 POST 路由；完成的不出现。
+const buttons = []
+const walk = (node) => {
+  if (node === null || node === undefined || typeof node !== 'object') return
+  if (Array.isArray(node)) { node.forEach(walk); return }
+  if (node.type === 'button') buttons.push(node)
+  walk(node.props && node.props.children)
+}
+walk(panel)
+const closeButtons = buttons.filter(button => collectText(button) === '收口')
+assert.equal(closeButtons.length, 2, '两条未清主线各有一个收口按钮')
+assert.equal(typeof closeButtons[0].props.onClick, 'function', '收口按钮要能触发提交')
+assert.ok(closeButtons.some(button => /M-2026-11-25-01/.test(button.props.title)), '按钮标题应点名主线 ID')
 console.log('主线面板渲染 = 通过')

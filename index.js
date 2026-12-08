@@ -13,7 +13,7 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { appendFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -705,7 +705,7 @@ function parseLedger(text) {
     if (heading) {
       current = {
         id: heading[1], title: heading[2].trim(), workspace: '', status: '进行中',
-        first: '', last: '', board: '', criteria: [], notes: [],
+        first: '', last: '', closedAt: '', board: '', criteria: [], notes: [],
       }
       entries.push(current)
       continue
@@ -716,7 +716,7 @@ function parseLedger(text) {
       current.criteria.push({ done: criterion[1].toLowerCase() === 'x', text: criterion[2].trim() })
       continue
     }
-    const field = /^-\s*(工作区|状态|首次产出|最近产出|判据|看板|备注)\s*[：:]\s*(.*)$/.exec(line)
+    const field = /^-\s*(工作区|状态|首次产出|最近产出|收口|判据|看板|备注)\s*[：:]\s*(.*)$/.exec(line)
     if (field) {
       const key = field[1]
       const value = field[2].trim()
@@ -724,6 +724,7 @@ function parseLedger(text) {
       else if (key === '状态') current.status = normalizeStatus(value) || '进行中'
       else if (key === '首次产出') current.first = ledgerDate(value)
       else if (key === '最近产出') current.last = ledgerDate(value)
+      else if (key === '收口') current.closedAt = ledgerDate(value)
       else if (key === '看板') current.board = value
       else if (key === '判据') {
         for (const part of value.split(/[；;]/).map(item => item.trim()).filter(Boolean)) {
@@ -843,13 +844,15 @@ function mergeLedger(ledger, blocks, date) {
   for (const block of blocks) {
     const entry = map.get(block.id) ?? {
       id: block.id, title: '', workspace: '', status: '进行中',
-      first: date, last: date, board: '', criteria: [], notes: [],
+      first: date, last: date, closedAt: '', board: '', criteria: [], notes: [],
     }
     // 补写旧日报只补证据；状态与判据进度只在「不早于最近产出」时更新，避免把完成回拨成进行中。
     const forward = !entry.last || date >= entry.last
     if (block.title) entry.title = block.title
     if (block.workspace) entry.workspace = block.workspace
     if (forward && block.status) entry.status = block.status
+    // 日报把已收口的主线又写成「进行中 / 受阻」= 重开，收口日期要跟着清掉。
+    if (forward && (block.status === '进行中' || block.status === '受阻')) entry.closedAt = ''
     if (block.board) entry.board = block.board
     if (forward && block.criteria.length > 0) entry.criteria = block.criteria
     if (!entry.first || date < entry.first) entry.first = date
@@ -877,6 +880,7 @@ function mainlineView(entries, today, stallDays) {
       workspace: entry.workspace,
       status: open && stall >= stallDays ? '受阻' : entry.status,
       lastOutput: last,
+      closedAt: entry.closedAt || '',
       stallDays: stall,
     }
   })
@@ -887,7 +891,8 @@ function ledgerMarkdown(entries) {
   const out = [
     '# 主线账本',
     '',
-    '> 由 `daily_report_save` 自动维护：日报里的 `#### M-YYYY-MM-DD-NN 标题` 会新增或更新这里，不要手工改 ID。',
+    '> 由 `daily_report_save` 与 `daily_report_mainline` 自动维护：日报里的 `#### M-YYYY-MM-DD-NN 标题` 会新增或更新这里，'
+      + '收口只改状态与 `- 收口：`，不要手工改 ID。',
     '',
   ]
   for (const entry of entries) {
@@ -897,6 +902,7 @@ function ledgerMarkdown(entries) {
     out.push(`- 状态：${entry.status}`)
     out.push(`- 首次产出：${entry.first || '—'}`)
     out.push(`- 最近产出：${entry.last || '—'}`)
+    if (entry.closedAt) out.push(`- 收口：${entry.closedAt}`)
     if (entry.board) out.push(`- 看板：${entry.board}`)
     for (const criterion of entry.criteria) {
       out.push(`- [${criterion.done ? 'x' : ' '}] ${criterion.text}`)
@@ -905,6 +911,143 @@ function ledgerMarkdown(entries) {
     out.push('')
   }
   return out.join('\n')
+}
+
+/**
+ * 最接近的账本 ID：未知 id 报错时给候选，省得再去翻文件。按前缀重合度排序，取 3 个。
+ * @param {Array<object>} entries - 账本条目。
+ * @param {string} id - 用户给的 ID。
+ * @returns {string[]} 候选 ID。
+ */
+function closestMainlineIds(entries, id) {
+  const target = String(id).replace(/-/g, '')
+  const score = (other) => {
+    const text = String(other).replace(/-/g, '')
+    let same = 0
+    while (same < target.length && same < text.length && target[same] === text[same]) same += 1
+    return -same
+  }
+  return entries
+    .map(entry => ({ id: entry.id, score: score(entry.id) }))
+    .sort((a, b) => a.score - b.score || (a.id < b.id ? -1 : 1))
+    .slice(0, 3)
+    .map(item => item.id)
+}
+
+/**
+ * 纯函数：只改一个条目的状态与收口日期，返回新数组，原数组与条目都不动。
+ * 收口日期与「最近产出」是两回事：后者是证据日期，收口只是声明「这条交付不再推进」。
+ * @param {Array<object>} entries - 账本条目。
+ * @param {object} options - { id, status, evidence, force, date }。
+ * @returns {object} { entries, entry, previousStatus, status, changed, closedAt }。
+ */
+function patchLedgerEntry(entries, options) {
+  const { id, status, evidence = '', force = false, date } = options
+  const index = entries.findIndex(entry => entry.id === id)
+  if (index < 0) {
+    const near = closestMainlineIds(entries, id)
+    const hint = near.length > 0 ? `；最接近的是 ${near.join('、')}` : '；账本里还没有任何主线'
+    throw new Error(`账本里没有主线 ${id}${hint}。先用 list 看现有 ID，或写含 \`#### ${id} 标题\` 的日报`)
+  }
+  const entry = {
+    ...entries[index],
+    criteria: entries[index].criteria.map(item => ({ ...item })),
+    notes: [...entries[index].notes],
+  }
+  const previousStatus = entry.status
+  if (previousStatus === status) {
+    return { entries, entry, previousStatus, status, changed: false, closedAt: entry.closedAt || '' }
+  }
+  if (previousStatus === '完成' && (status === '进行中' || status === '受阻') && !force) {
+    throw new Error(`主线 ${id} 已经「完成」，改回「${status}」会回拨交付状态；确认要重开就传 force: true`)
+  }
+  const before = entry.closedAt || ''
+  entry.status = status
+  // 收口日期只在「完成」时写入；改回进行中/受阻（重开）时清掉，避免账本里留着自相矛盾的收口。
+  // 完成 → 放弃 是换终点、不是重开，收口日期保留。
+  const reopen = previousStatus === '完成' && (status === '进行中' || status === '受阻')
+  entry.closedAt = status === '完成' ? date : reopen ? '' : before
+  const note = evidence ? `${date} 收口：${evidence}` : ''
+  if (note && !entry.notes.includes(note)) entry.notes.push(note)
+  const next = entries.map((item, at) => (at === index ? entry : item))
+  return { entries: next, entry, previousStatus, status, changed: true, closedAt: entry.closedAt }
+}
+
+/** 账本读-改-写串行化：两个收口同时到达时，后一个必须看到前一个写下的结果。 */
+let ledgerWriteChain = Promise.resolve()
+
+function queueLedgerWrite(task) {
+  const next = ledgerWriteChain.then(task, task)
+  ledgerWriteChain = next.then(() => {}, () => {})
+  return next
+}
+
+/** 先写临时文件再改名，最后回读条目数：中途失败不会留下半截账本。 */
+async function writeLedgerAtomic(path, entries) {
+  const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`
+  try {
+    await writeFile(temp, ledgerMarkdown(entries), 'utf8')
+    await rename(temp, path)
+  } catch (error) {
+    await unlink(temp).catch(() => {})
+    throw error
+  }
+  const check = parseLedger(await readFile(path, 'utf8'))
+  if (check.length !== entries.length) {
+    throw new Error(`账本写入校验失败：期望 ${entries.length} 条，回读 ${check.length} 条；可能有别的进程同时在写 ${path}`)
+  }
+}
+
+/**
+ * 收口/改状态：读账本 → 改一条 → 原子写回。工具与 HTTP 路由共用这一条路径。
+ * @param {object} config - 插件配置。
+ * @param {object} options - { action, id, status, evidence, force, date }。
+ * @returns {Promise<object>} 工具返回值。
+ */
+function applyMainlineChange(config, options) {
+  const ledgerPath = join(config.reportDir, LEDGER_FILE)
+  return queueLedgerWrite(async () => {
+    const entries = parseLedger(await readTextIfExists(ledgerPath))
+    const patched = patchLedgerEntry(entries, options)
+    if (patched.changed) await writeLedgerAtomic(ledgerPath, patched.entries)
+    const move = patched.changed ? `${patched.previousStatus} → ${patched.status}` : `已经是「${patched.status}」，未改动`
+    const closed = patched.closedAt ? `，收口 ${patched.closedAt}` : ''
+    return {
+      action: options.action,
+      id: options.id,
+      previousStatus: patched.previousStatus,
+      status: patched.status,
+      changed: patched.changed,
+      closedAt: patched.closedAt,
+      ledgerPath,
+      text: `${options.id}：${move}${closed}\n账本：${ledgerPath}`,
+    }
+  })
+}
+
+/**
+ * list：按「受阻 → 进行中 → 完成 → 放弃」排，同状态最近产出倒序，和面板的排序一致。
+ * @param {object} config - 插件配置。
+ * @param {string} date - 参考日期（算挂起天数）。
+ * @returns {Promise<object>} 工具返回值。
+ */
+async function mainlineList(config, date) {
+  const ledgerPath = join(config.reportDir, LEDGER_FILE)
+  const entries = parseLedger(await readTextIfExists(ledgerPath))
+  const rank = { 受阻: 0, 进行中: 1, 完成: 2, 放弃: 3 }
+  const items = mainlineView(entries, date, stallDaysOf(config))
+    .map((item, index) => ({ ...item, closedAt: entries[index].closedAt || '' }))
+    .sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9)
+      || String(b.lastOutput).localeCompare(String(a.lastOutput))
+      || a.id.localeCompare(b.id))
+  const text = items.length === 0
+    ? `账本里还没有主线：${ledgerPath}`
+    : items.map(item => `${item.id} ${item.status}${item.closedAt ? `（收口 ${item.closedAt}）` : ''}`
+      + ` · 最近产出 ${item.lastOutput || '—'} · 挂起 ${item.stallDays} 天 · ${item.title}`).join('\n')
+  return {
+    action: 'list', id: '', previousStatus: '', status: '', changed: false, closedAt: '',
+    ledgerPath, entries: items, text,
+  }
 }
 
 /** 读取 `mainline.stallDays`：支持嵌套与扁平点号键，非法值退回 3。 */
@@ -1911,13 +2054,14 @@ export function apply(ctx, rawConfig) {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['id', 'title', 'workspace', 'status', 'lastOutput', 'stallDays'],
+              required: ['id', 'title', 'workspace', 'status', 'lastOutput', 'closedAt', 'stallDays'],
               properties: {
                 id: { type: 'string' },
                 title: { type: 'string' },
                 workspace: { type: 'string' },
                 status: { type: 'string' },
                 lastOutput: { type: 'string' },
+                closedAt: { type: 'string' },
                 stallDays: { type: 'integer' },
               },
             },
@@ -1948,12 +2092,6 @@ export function apply(ctx, rawConfig) {
         throw new Error(`日报未写入，先修正：\n- ${problems.join('\n- ')}`)
       }
       // 质量检查放在硬校验之后、写盘之前：只收集提醒，不改变落盘结果。
-      const merged = blocks.length > 0 ? mergeLedger(ledger, blocks, date) : ledger
-      const stallDays = stallDaysOf(config)
-      const views = mainlineView(merged, date, stallDays)
-      const todayIds = new Set(blocks.map(block => block.id))
-      const mainlines = views.filter(view => todayIds.has(view.id) || view.status === '受阻')
-      const stalled = views.filter(view => view.status === '受阻').map(view => view.id)
       const warnings = qualityWarnings(content, minEvidenceOf(config))
       // 源数据里有投入节时，提醒正文把数字带上；只提醒，不阻断落盘。
       const sourceUsage = parseUsageComment(
@@ -1963,11 +2101,6 @@ export function apply(ctx, rawConfig) {
         warnings.push('源数据有 token/时间投入，正文没写「投入」行；把源数据 3.5 节的原句补在「一、今日概览」表下')
       }
       const riskText = sectionLines(content, '四').join('\n')
-      for (const view of views) {
-        if (view.status !== '受阻' || riskText.includes(view.id)) continue
-        warnings.push(`主线 ${view.id} 已挂起 ${view.stallDays} 天，第四节没有提到`)
-      }
-
       const stamp = stampInZone(config.scheduleTimeZone)
       const withFooter = /数据来源：/.test(content)
         ? content
@@ -1975,8 +2108,26 @@ export function apply(ctx, rawConfig) {
       const reportPath = join(config.reportDir, `日报-${date}.md`)
       await mkdir(config.reportDir, { recursive: true })
       // 账本先写：即使后面推看板失败，主线状态也已经记下来了。
-      if (blocks.length > 0) await writeFile(ledgerPath, ledgerMarkdown(merged), 'utf8')
+      // 必须在队列里重读账本再合并：日报保存与主线收口并发时，不能拿「开始保存时读到的旧快照」
+      // 把别人的收口盖掉；临时文件 + rename 保证不会留下半截账本。
+      const entries = blocks.length > 0
+        ? await queueLedgerWrite(async () => {
+          const fresh = parseLedger(await readTextIfExists(ledgerPath))
+          const next = mergeLedger(fresh, blocks, date)
+          await writeLedgerAtomic(ledgerPath, next)
+          return next
+        })
+        : ledger
       await writeFile(reportPath, withFooter, 'utf8')
+      const stallDays = stallDaysOf(config)
+      const views = mainlineView(entries, date, stallDays)
+      const todayIds = new Set(blocks.map(block => block.id))
+      const mainlines = views.filter(view => todayIds.has(view.id) || view.status === '受阻')
+      const stalled = views.filter(view => view.status === '受阻').map(view => view.id)
+      for (const view of views) {
+        if (view.status !== '受阻' || riskText.includes(view.id)) continue
+        warnings.push(`主线 ${view.id} 已挂起 ${view.stallDays} 天，第四节没有提到`)
+      }
       // Markdown 已落盘，索引只是加速层；失败只记日志，不回滚日报。
       await indexReport(withIndexConfig(config), INDEX_PARSERS, {
         date,
@@ -2255,6 +2406,88 @@ export function apply(ctx, rawConfig) {
     },
   })
 
+  ctx.tools.register({
+    name: 'daily_report_mainline',
+    description:
+      '收口或改一条主线的状态：交付做完了、但当天日报没写 `- 状态：完成` 时，直接改 `_主线.md`，不必补写日报。'
+      + 'action：close 收口（状态改「完成」并记收口日期）| status 改成指定状态 | list 列出账本。'
+      + 'id 形如 M-YYYY-MM-DD-NN；close 与 status 从「完成」改回「进行中/受阻」会回拨交付状态，必须显式 force: true。'
+      + '已经是目标状态时幂等返回 changed: false；evidence 写进 `- 备注：<日期> 收口：…`。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['close', 'status', 'list'], description: 'close 收口 | status 改状态 | list 列出账本。' },
+        id: { type: 'string', description: 'close/status 必填：主线 ID，形如 M-2026-12-07-01（序号两位）。' },
+        status: { type: 'string', enum: ['进行中', '完成', '受阻', '放弃'], description: 'status 必填；close 固定按「完成」处理。' },
+        evidence: { type: 'string', description: '可选：写成 `- 备注：<日期> 收口：…`，记下为什么能收。' },
+        force: { type: 'boolean', description: '默认 false；把「完成」改回「进行中/受阻」时必须 true。' },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action', 'id', 'previousStatus', 'status', 'changed', 'closedAt', 'ledgerPath', 'text'],
+        properties: {
+          action: { type: 'string' },
+          id: { type: 'string' },
+          previousStatus: { type: 'string' },
+          status: { type: 'string' },
+          changed: { type: 'boolean' },
+          closedAt: { type: 'string' },
+          ledgerPath: { type: 'string' },
+          entries: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'title', 'workspace', 'status', 'lastOutput', 'closedAt', 'stallDays'],
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                workspace: { type: 'string' },
+                status: { type: 'string' },
+                lastOutput: { type: 'string' },
+                closedAt: { type: 'string' },
+                stallDays: { type: 'integer' },
+              },
+            },
+          },
+          text: { type: 'string' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: value.text }],
+    },
+    async execute(args) {
+      const action = String(args.action ?? '').trim()
+      if (!['close', 'status', 'list'].includes(action)) {
+        throw new Error(`动作只能是 close / status / list，收到：${action || '（空）'}`)
+      }
+      const date = dateInZone(config.scheduleTimeZone)
+      if (action === 'list') return mainlineList(config, date)
+      const id = String(args.id ?? '').trim()
+      if (!new RegExp(`^${MAINLINE_ID_SOURCE}$`).test(id)) {
+        throw new Error(`主线 ID 形如 M-2026-12-07-01（序号两位），收到：${id || '（空）'}`)
+      }
+      const rawStatus = action === 'close' ? '完成' : String(args.status ?? '').trim()
+      // 机器接口要求精确四值：不做「完成（合并）」这种前缀放行，免得把半个状态写进账本。
+      const status = MAINLINE_STATUSES.includes(rawStatus) ? rawStatus : ''
+      if (!status) {
+        throw new Error(`状态只能是 进行中 / 完成 / 受阻 / 放弃，收到：${rawStatus || '（空）'}`)
+      }
+      return applyMainlineChange(config, {
+        action,
+        id,
+        status,
+        evidence: String(args.evidence ?? '').trim(),
+        force: args.force === true,
+        date,
+      })
+    },
+  })
+
   // 侧边栏「日报」页面读的数据：只读、同源、不缓存。Host 没接 Web 服务时这段自动缺席。
   ctx.inject(['webServer'], (webCtx) => {
     const stateDispose = webCtx.webServer.register({
@@ -2303,9 +2536,48 @@ export function apply(ctx, rawConfig) {
       },
     })
 
+    // 面板「收口」按钮：和 daily_report_mainline 走同一条读-改-写路径，只改账本状态。
+    const mainlineDispose = webCtx.webServer.register({
+      kind: 'exact',
+      path: '/dsh-work-summary/mainline',
+      handler: async (req, res) => {
+        const send = (status, value) => {
+          res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify(value))
+        }
+        try {
+          if (req.method !== 'POST') {
+            res.writeHead(405, { allow: 'POST' })
+            res.end()
+            return
+          }
+          const body = await readJsonBody(req)
+          const id = String(body.id ?? '').trim()
+          if (!new RegExp(`^${MAINLINE_ID_SOURCE}$`).test(id)) {
+            throw new Error(`id 不能为空，且要形如 M-2026-12-07-01（序号两位），收到：${id || '（空）'}`)
+          }
+          const rawStatus = body.status === undefined ? '完成' : String(body.status ?? '').trim()
+          const status = MAINLINE_STATUSES.includes(rawStatus) ? rawStatus : ''
+          if (!status) throw new Error(`状态只能是 进行中 / 完成 / 受阻 / 放弃，收到：${rawStatus || '（空）'}`)
+          const result = await applyMainlineChange(config, {
+            action: status === '完成' ? 'close' : 'status',
+            id,
+            status,
+            evidence: String(body.evidence ?? '').trim(),
+            force: body.force === true,
+            date: dateInZone(config.scheduleTimeZone),
+          })
+          send(200, result)
+        } catch (error) {
+          send(400, { error: String(error?.message ?? error) })
+        }
+      },
+    })
+
     return () => {
       if (typeof stateDispose === 'function') stateDispose()
       if (typeof boardDispose === 'function') boardDispose()
+      if (typeof mainlineDispose === 'function') mainlineDispose()
     }
   })
 

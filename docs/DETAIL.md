@@ -12,6 +12,7 @@
 | `daily_report_save` | 校验六个固定小节（一、今日概览 … 六、明日开场清单），写 `日报-YYYY-MM-DD.md`，按 `#### M-…` 小节维护 `_主线.md` 账本，再把「明日开场清单」推进看板；返回质量软校验 `warnings` 与主线列表 |
 | `work_summary_period` | 跑 `collect-range.ps1` 采集区间底稿，按区间日报 + 看板拼四节周报/月报，同款校验后落盘并推看板；`offset: 1` 取上一周期 |
 | `daily_report_board` | `show` 列未完成待办；`done` 移到「已完成」；`drop` 移到「已放弃」；`update` 改优先级 / 截止日 / 状态 |
+| `daily_report_mainline` | `close` 收口一条主线（状态「完成」+ 记收口日期）；`status` 改成指定状态（「完成」改回「进行中 / 受阻」需 `force: true`）；`list` 按受阻 → 进行中 → 完成 → 放弃列出账本，交付做完但当天日报没写「完成」时不必补写日报 |
 
 `daily_report_save` 缺小节、只写了骨架、或留有 `TODO / 待填 / {{…}}` 时会直接报错且**不写文件**，按报错补齐后重调即可；同一日期重复提交会整篇覆盖。正文里的 `#### M-YYYY-MM-DD-NN` 主线小节会同时维护 `_主线.md`，引用账本外的旧 ID、新 ID 缺小节或状态非法同样报错且不写任何文件。采集写 `_源数据`，超过 60 个时自动把旧文件归档到 `_归档`。
 
@@ -60,13 +61,23 @@
 - `- 状态：进行中 / 完成 / 受阻 / 放弃`（四值精确匹配；「未完成」这类否定式会被拒绝）
 - `- 判据：可验收的结果`
 
-`daily_report_save` 是账本的唯一写方：
+`daily_report_save` 是日报进账本的唯一入口，`daily_report_mainline`（或面板「收口」）是唯一的直接改状态入口：
 
 - 写入前读 `<reportDir>\_主线.md`，校验正文引用的每个 M-ID：日期晚于日报日期、日期不是当天且不在账本里、当天新 ID 没有 `####` 小节、缺少 `- 状态：` 行、状态不在四种之内、ID 序号不是两位，都会报错，日报与账本都不写。
 - 校验通过后合并：新 ID 追加；旧 ID 只在日报日期不早于「最近产出」时更新状态与判据，标题 / 工作区 / 看板始终补全，首次产出取较早日期、最近产出取较晚日期——补写旧日报只补证据，不会把已完成回拨成进行中。账本里的 `- 备注：` 会原样保留。
 - 账本日期缺失或写成 `—` 时按空处理，周期报告照常生成，区间显示 `— → —`。
 - `mainline.stallDays`（默认 3）：未完成且未放弃、最近产出距今 ≥ 阈值的主线在返回值里显示「受阻」；如果「四、问题与风险」没有提到它，追加一条软提醒。
 - 采集脚本第 7 节「未清主线」读同一份账本，按 `-Date` 算挂起天数，源数据里就能看到哪些交付停住了。
+
+### 主线收口
+
+交付做完了、当天日报又还没写 `- 状态：完成` 时，不必为了改一个状态补写整份日报：调 `daily_report_mainline { action: "close", id }`，或点面板上那行的「收口」。账本条目的 `- 收口：YYYY-MM-DD` 就是这一次收口的日期（由工具按 `scheduleTimeZone` 取当天）。
+
+- 状态是声明值，不是推导值：收口只改状态与收口日期，`- 最近产出：` 保持原样——最近产出是「最后有证据的日期」，收口是「我宣布这条交付不再推进」，两者可以不同，也不该互相覆盖。
+- 收口只写一行 `- 收口：`，同日重复收口是幂等的（第二次返回 `changed: false`，文件不改）；带 `evidence` 时写成 `- 备注：<日期> 收口：…`，同一句不重复追加。
+- 把「完成」改回「进行中 / 受阻」等于回拨交付状态，必须显式 `force: true`；重开时收口日期清空，避免账本里同时出现「进行中」和「收口」。完成 → 放弃是换终点而不是重开，收口日期保留。
+- 未知 ID 报错并给最近 3 个候选，不新建条目；日报把已收口的主线又写成「进行中 / 受阻」时，`mergeLedger` 同样清掉收口日期。
+- 并发保护：工具与 HTTP 路由共用 `applyMainlineChange`，`daily_report_save` 写账本也走同一个 `queueLedgerWrite`，进程内串行；队列里的任务先重读账本再合并（不能拿保存开始时读到的旧快照写回，否则会把同时发生的收口盖掉）；写文件先落临时文件再 `rename`，最后回读条目数，条数不符即报错，不会留下半截账本。
 
 日报结构：一、今日概览是一张 2–4 行的主线总览表（主线 / 工作区 / 今日产出 / 状态 / 下一步）；二、做了什么按 `### 工作区名（路径）` 分块，块内每条主线一个 `####` 小节；三、结果与产出表增加「主线」列；四、问题与风险、五、后续建议、六、明日开场清单都标 M-ID。六个小节名不变，既有校验与周期聚合不用改。
 
@@ -142,12 +153,12 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 
 插件带一个浏览器半（`client.js`，由 `package.json` 的 `dsh.client` 声明）：在左侧栏注册「日报」入口，点击后在主区打开同名页面，不必切换会话。
 
-- 面板默认停在「看板」，页签顺序是「看板 / 日报 / 周期 / 统计 / 设置」。日报列表按日期倒序，点一天看正文；日报页顶部还有「主线」面板，只读 `_主线.md` 账本：列出未清主线（受阻排前面）、工作区末级目录、状态、最近产出与挂起天数，账本为空时提示怎么生成。「周期」标签单列周报/月报，点一份看整篇；「统计」按天展示最近 13 周的产出强度，下面再列 30 天产出趋势和看板交付结构，点热力图格子跳到当天日报；标题、列表、引用做了轻量排版，Markdown 表格（表头 + `|---|` 分隔行 + 数据行，首尾竖线可省略）会合成真正的表格（`thead` / `tbody`，按 `:---` / `---:` / `:---:` 左 / 右 / 居中，列数以分隔行为准裁剪补空），其余按纯文本渲染。
+- 面板默认停在「看板」，页签顺序是「看板 / 日报 / 周期 / 统计 / 设置」。日报列表按日期倒序，点一天看正文；日报页顶部还有「主线」面板，读 `_主线.md` 账本：列出未清主线（受阻排前面）、工作区末级目录、状态、最近产出、收口日期与挂起天数，未清的行带「收口」按钮（`POST /dsh-work-summary/mainline`，成功后就地刷新并提示，不必补写日报），账本为空时提示怎么生成。「周期」标签单列周报/月报，点一份看整篇；「统计」按天展示最近 13 周的产出强度，下面再列 30 天产出趋势和看板交付结构，点热力图格子跳到当天日报；标题、列表、引用做了轻量排版，Markdown 表格（表头 + `|---|` 分隔行 + 数据行，首尾竖线可省略）会合成真正的表格（`thead` / `tbody`，按 `:---` / `---:` / `:---:` 左 / 右 / 居中，列数以分隔行为准裁剪补空），其余按纯文本渲染。
 - 看板按「待办 / 进行中 / 已完成 / 已放弃」分节展示；待办与进行中再按「已过期 → P1 → P2 → P3 → 未标注」分组，组内按截止日升序、无截止日排最后，同截止日再按日期倒序。每行显示日期、来源、`#h` 指纹与详情，右侧可直接改优先级、截止日、状态，改完立即写回；待办 / 进行中还带「开工」，在当前工作区新建会话并把这条待办发过去。
 - 「设置」标签可以改日报文件目录、额外工作区根、日报 / 周报 / 月报的触发时间、临时暂停或恢复投递、改运行日志目录：读写走 `GET|POST /dsh-work-summary/schedule`，POST body 为 `{"reportDir":"D:\\reports"}`、`{"time":"HH:MM"}`、`{"active":true|false}`、`{"weekTime":"HH:MM"}`、`{"weekActive":true|false}`、`{"monthTime":"HH:MM"}`、`{"monthActive":true|false}`、`{"workspace":"D:\\projects"}` 或 `{"logDir":"D:\\logs"}`（logDir 空串表示回落到默认目录）。工作区不用登记，采集时从近两天有活动的 DSH 会话自动发现；输入框只是额外固定的根，留空表示只自动发现，页面下方只读列出最近一次采集发现的工作区。
 - 日报时间以那条任务的 rrule 为唯一真源：设置页直接 `schedule.edit` 改 `timing`，不写 YAML，也不另存配置，所以重启后不会被 `scheduleTime` 默认值盖回去（它只在需要新建任务时用一次）。周报 / 月报的时间与启停额外落到 `settings.json`，重启时再对齐任务，任务被删也能重建。
-- 页面数据由 Host 的路由提供：`GET /dsh-work-summary/state`（看板全文 + 最近 91 份日报正文 + 最近 40 份周报/月报 + `mainlines` 主线视图 + `index` 索引摘要，`cache-control: no-store`）、`POST /dsh-work-summary/board`（看板写回）与上面那条设置路由。每份日报额外带 `lines`（非空行数）、`outputs`（第三节「结果与产出」里的表格行或列表项数）和 `score = lines + outputs * 3`，顶层带 `today`（按 `scheduleTimeZone` 算的当天）。
-- 日报与周期正文仍然只读；看板页的写入口只改条目元数据 / 状态，不动正文。命令行等价操作是 `push-to-board.ps1 -Done/-Drop/-Update`。「开工」只新建会话并发送任务，不修改看板文件。
+- 页面数据由 Host 的路由提供：`GET /dsh-work-summary/state`（看板全文 + 最近 91 份日报正文 + 最近 40 份周报/月报 + `mainlines` 主线视图 + `index` 索引摘要，`cache-control: no-store`）、`POST /dsh-work-summary/board`（看板写回）、`POST /dsh-work-summary/mainline`（主线收口，body `{"id":"M-2026-12-07-01"}`，可带 `status` / `evidence` / `force`）与上面那条设置路由。每份日报额外带 `lines`（非空行数）、`outputs`（第三节「结果与产出」里的表格行或列表项数）和 `score = lines + outputs * 3`，顶层带 `today`（按 `scheduleTimeZone` 算的当天）。
+- 日报与周期正文仍然只读；看板页的写入口只改条目元数据 / 状态，主线面板的「收口」只改账本状态与收口日期，都不动正文。命令行等价操作是 `push-to-board.ps1 -Done/-Drop/-Update` 与 `daily_report_mainline`。「开工」只新建会话并发送任务，不修改看板文件。
 
 ## 看板写回
 
@@ -264,15 +275,16 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 | `test/quality.test.mjs` | 质量软校验：空话/缺证据仍落盘、正常日报零提醒、两种阈值配置 |
 | `test/archive.test.mjs` | 源数据归档：保留 60 个、季度包字节一致、重复采集不追加、失败不阻断 |
 | `test/board-start.test.mjs` | 看板开工：提示词、当前工作区选择、建会话并发送、拒绝原因、无工作区 |
+| `test/mainline-close.test.mjs` | 主线收口：list 排序、close 写状态与 `- 收口：`、幂等、未知 ID 候选、非法状态、force 重开、单行收口、完成→放弃、并发写、路由，保存与收口并发不互相覆盖 |
 | `test/stats.test.mjs` | 统计页：趋势补零、7 日均值、默认 30 天窗口、看板交付计数、空看板、渲染冒烟 |
 | `test/markdown.test.mjs` | 正文表格：表头合成、对齐、列裁剪补空、转义竖线、无分隔行回退纯文本 |
 
 ```powershell
 npm run check   # node --check index.js / index-db.js / client.js
-npm test        # 十三份测试串行跑
+npm test        # 十四份测试串行跑
 ```
 
-测试会启动 `pwsh`；受限沙箱可能因命名管道拒绝访问，需要完整权限。`test/markdown.test.mjs` 与 `test/stats.test.mjs` 是纯客户端，不启动 `pwsh`，可以单独跑；`test/index.test.mjs` 在 `node:sqlite` 不可用时自动 SKIP。测试只写 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-index`、`test/.tmp-usage`、`test/.tmp-push` 与 `_probe` 临时根，不碰真实数据目录。`mainline.test.mjs` 的 `pwsh` 子进程用 `stdio: 'inherit'`，在受限沙箱里也能跑（采集日志会直接打到终端）。
+测试会启动 `pwsh`；受限沙箱可能因命名管道拒绝访问，需要完整权限。`test/markdown.test.mjs` 与 `test/stats.test.mjs` 是纯客户端，不启动 `pwsh`，可以单独跑；`test/mainline-close.test.mjs` 是纯 Host（假 ctx），也不启动 `pwsh`；`test/index.test.mjs` 在 `node:sqlite` 不可用时自动 SKIP。测试只写 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-index`、`test/.tmp-usage`、`test/.tmp-push` 与 `_probe` 临时根，不碰真实数据目录。`mainline.test.mjs` 的 `pwsh` 子进程用 `stdio: 'inherit'`，在受限沙箱里也能跑（采集日志会直接打到终端）。
 
 ## 限制
 

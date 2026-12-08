@@ -215,5 +215,40 @@ writeFileSync(ledgerPath, ledger, 'utf8')
 await saveReport('2026-12-09', [{ id: 'M-2026-11-27-02', title: '主线账本', status: '进行中' }])
 if (!/- 备注：等 0\.3\.2 一起发/.test(ledgerText())) throw new Error('保存后账本备注丢了')
 
-console.log('主线账本 = 生成 / 复用 / 拒绝 / 挂起 / 补写不回拨 全部通过')
+// 12. 日报把已收口的主线写回「进行中」= 重开：收口日期要跟着清掉。
+function appendSealed(mainlineId, status, closedAt) {
+  const block = [
+    '',
+    `## ${mainlineId} 收口回归`,
+    '',
+    `- 工作区：${ws}`,
+    `- 状态：${status}`,
+    '- 首次产出：2026-12-10',
+    '- 最近产出：2026-12-10',
+    ...(closedAt ? [`- 收口：${closedAt}`] : []),
+    '',
+  ].join('\n')
+  writeFileSync(ledgerPath, ledgerText() + block, 'utf8')
+}
+
+function ledgerBlock(mainlineId) {
+  const pattern = new RegExp(`## ${mainlineId}[\\s\\S]*?(?=\\n## M-|\\s*$)`)
+  return pattern.exec(ledgerText())?.[0] ?? ''
+}
+
+appendSealed('M-2026-12-10-01', '完成', '2026-12-10')
+await saveReport('2026-12-11', [{ id: 'M-2026-12-10-01', title: '收口回归', status: '进行中' }])
+let sealed = ledgerBlock('M-2026-12-10-01')
+if (!/- 状态：进行中/.test(sealed)) throw new Error('日报写「进行中」后状态没有更新')
+if (/- 收口：/.test(sealed)) throw new Error('日报重开后还留着收口日期')
+
+// 13. 日报没提到的主线：收口日期原样保留，不能被顺手清掉。
+appendSealed('M-2026-12-10-02', '完成', '2026-12-11')
+await saveReport('2026-12-12', [{ id: 'M-2026-12-12-01', title: '别的交付', status: '进行中' }])
+sealed = ledgerBlock('M-2026-12-10-02')
+if (!/- 状态：完成/.test(sealed) || !/- 收口：2026-12-11/.test(sealed)) {
+  throw new Error('保存别的日报把没提到的主线收口清掉了')
+}
+
+console.log('主线账本 = 生成 / 复用 / 拒绝 / 挂起 / 补写不回拨 / 收口保留与重开 全部通过')
 console.log('账本条目 =', (ledgerText().match(/^## M-/gm) ?? []).length)
