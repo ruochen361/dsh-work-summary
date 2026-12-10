@@ -1,9 +1,12 @@
 // R13 本地索引：重建等价、增量对账、损坏隔离、降级与写后 upsert。
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const root = 'F:\\dsh_plugins\\dsh-work-summary\\test\\.tmp-index'
+const testDir = dirname(fileURLToPath(import.meta.url))
+const repoRoot = join(testDir, '..')
+const root = join(testDir, '.tmp-index')
 process.env.DSH_WORK_SUMMARY_HOME = join(root, 'home')
 rmSync(root, { recursive: true, force: true })
 mkdirSync(root, { recursive: true })
@@ -101,12 +104,12 @@ writeDaily('2026-11-25', '实现索引初稿')
 writeDaily('2026-11-26', '补增量对账')
 writeDaily('2026-11-27', '补齐重复主线', [
   '#### M-2026-11-27-01 重复主线的交付',
-  '- 工作区：F:\\dsh_plugins\\dsh-work-summary',
+  `- 工作区：${repoRoot}`,
   '- 状态：进行中',
   '- 判据：索引不因重复标题停更',
   '',
   '#### M-2026-11-27-01 重复主线的交付（重复标题）',
-  '- 工作区：F:\\dsh_plugins\\dsh-work-summary',
+  `- 工作区：${repoRoot}`,
   '- 状态：进行中',
   '',
 ].join('\n'))

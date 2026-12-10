@@ -1,15 +1,21 @@
 // 用假 ctx 驱动 index.js 的真实 apply：验证计划任务同步 + /dsh-work-summary/schedule 的 GET/POST。
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-// 数据根改到临时目录，别碰真实的 ~/.dsh/dsh-work-summary；设置也清空，保证从默认值开始。
-process.env.DSH_WORK_SUMMARY_HOME = 'F:\\dsh_plugins\\_probe\\home'
-rmSync('F:\\dsh_plugins\\_probe\\home\\settings.json', { force: true })
+// 数据根改到 test/ 下的临时根，别碰真实的 ~/.dsh/dsh-work-summary；设置也清空，保证从默认值开始。
+const tmpRoot = join(dirname(fileURLToPath(import.meta.url)), '.tmp-route')
+const homeDir = join(tmpRoot, 'home')
+process.env.DSH_WORK_SUMMARY_HOME = homeDir
+rmSync(tmpRoot, { recursive: true, force: true })
+mkdirSync(homeDir, { recursive: true })
 
 // 热力图的数据来自 /state 里的日报正文统计；先放两份可预测的日报进去。
-const probeData = 'F:\\dsh_plugins\\_probe\\data'
-rmSync(probeData, { recursive: true, force: true })
+const probeData = join(tmpRoot, 'data')
+const demoWs = join(tmpRoot, 'ws-demo')
+const novelWs = join(tmpRoot, 'ws-novel')
 mkdirSync(probeData, { recursive: true })
-writeFileSync(`${probeData}\\日报-2026-11-25.md`, [
+writeFileSync(join(probeData, '日报-2026-11-25.md'), [
   '# 工作日报 · 2026-11-25',
   '',
   '## 一、今日概览',
@@ -41,7 +47,7 @@ writeFileSync(`${probeData}\\日报-2026-11-25.md`, [
   '- 跑 `npm test`。',
   '',
 ].join('\n'), 'utf8')
-writeFileSync(`${probeData}\\日报-2026-11-26.md`, [
+writeFileSync(join(probeData, '日报-2026-11-26.md'), [
   '# 工作日报 · 2026-11-26',
   '',
   '## 一、今日概览',
@@ -51,12 +57,12 @@ writeFileSync(`${probeData}\\日报-2026-11-26.md`, [
 ].join('\n'), 'utf8')
 
 // 主线账本：/state 要把它读成页面用的视图（未清、挂起天数）。
-writeFileSync(`${probeData}\\_主线.md`, [
+writeFileSync(join(probeData, '_主线.md'), [
   '# 主线账本',
   '',
   '## M-2026-11-25-01 日报主线面板',
   '',
-  '- 工作区：F:\\dsh_plugins\\dsh-work-summary',
+  `- 工作区：${demoWs}`,
   '- 状态：进行中',
   '- 首次产出：2026-11-25',
   '- 最近产出：2026-11-26',
@@ -64,7 +70,7 @@ writeFileSync(`${probeData}\\_主线.md`, [
   '',
   '## M-2026-11-20-02 已收尾的交付',
   '',
-  '- 工作区：F:\\novel',
+  `- 工作区：${novelWs}`,
   '- 状态：完成',
   '- 首次产出：2026-11-20',
   '- 最近产出：2026-11-20',
@@ -72,7 +78,7 @@ writeFileSync(`${probeData}\\_主线.md`, [
 ].join('\n'), 'utf8')
 
 // 看板：老格式 + 新元数据 + 已完成条目，覆盖解析、改元数据、跨栏移动。
-writeFileSync(`${probeData}\\看板.md`, [
+writeFileSync(join(probeData, '看板.md'), [
   '# 工作看板',
   '',
   '## 待办',
@@ -150,7 +156,7 @@ const ctx = {
   logger: { info: () => {}, warn: (message) => console.log('WARN', message) },
 }
 
-apply(ctx, { reportDir: 'F:\\dsh_plugins\\_probe\\data', index: { enabled: false }, mainline: { stallDays: 3650 } })
+apply(ctx, { reportDir: probeData, index: { enabled: false }, mainline: { stallDays: 3650 } })
 await new Promise(resolve => setTimeout(resolve, 60))
 
 console.log('tools =', tools.map(item => item.name).join(','))
@@ -363,29 +369,29 @@ console.log('POST weekTime 8:15 =', badWeek.status, JSON.stringify(badWeek.json)
 const rejected = await call('DELETE')
 console.log('DELETE =', rejected.status)
 
-const logSet = await call('POST', { logDir: 'F:\\dsh_plugins\\_probe\\logs' })
+const logSet = await call('POST', { logDir: join(tmpRoot, 'logs') })
 console.log('POST logDir =', logSet.status, JSON.stringify({
   logDir: logSet.json.logDir, logDirDefault: logSet.json.logDirDefault, logPattern: logSet.json.logPattern,
 }))
 
-const settingsFile = 'F:\\dsh_plugins\\_probe\\home\\settings.json'
+const settingsFile = join(homeDir, 'settings.json')
 console.log('settings 已落盘 =', existsSync(settingsFile))
 if (existsSync(settingsFile)) console.log('settings 内容 =', readFileSync(settingsFile, 'utf8').trim().replace(/\s+/g, ' '))
 
-const logFiles = existsSync('F:\\dsh_plugins\\_probe\\logs') ? readdirSync('F:\\dsh_plugins\\_probe\\logs') : []
+const logFiles = existsSync(join(tmpRoot, 'logs')) ? readdirSync(join(tmpRoot, 'logs')) : []
 console.log('日志文件 =', logFiles.join(',') || '(无)')
 if (logFiles.length > 0) {
-  console.log('日志首行 =', readFileSync(`F:\\dsh_plugins\\_probe\\logs\\${logFiles[0]}`, 'utf8').split('\n')[0])
+  console.log('日志首行 =', readFileSync(join(tmpRoot, 'logs', logFiles[0]), 'utf8').split('\n')[0])
 }
 
 const badDir = await call('POST', { logDir: 'relative\\logs' })
 console.log('POST 相对路径 =', badDir.status, JSON.stringify(badDir.json))
 
-const reportSet = await call('POST', { reportDir: 'F:\\dsh_plugins\\_probe\\reports' })
+const reportSet = await call('POST', { reportDir: join(tmpRoot, 'reports') })
 console.log('POST reportDir =', reportSet.status, JSON.stringify({
   reportDir: reportSet.json.reportDir, default: reportSet.json.reportDirDefault,
 }))
-console.log('目录已建 =', existsSync('F:\\dsh_plugins\\_probe\\reports'))
+console.log('目录已建 =', existsSync(join(tmpRoot, 'reports')))
 console.log('settings 内容(改目录后) =', readFileSync(settingsFile, 'utf8').trim().replace(/\s+/g, ' '))
 
 const badReport = await call('POST', { reportDir: 'reports' })
@@ -394,9 +400,9 @@ console.log('POST reportDir 相对路径 =', badReport.status, JSON.stringify(ba
 const wsBefore = await call('GET')
 console.log('GET workspace 默认 =', JSON.stringify({ workspace: wsBefore.json.workspace, def: wsBefore.json.workspaceDefault }))
 
-const wsSet = await call('POST', { workspace: 'F:\\dsh_plugins\\_probe\\work' })
+const wsSet = await call('POST', { workspace: join(tmpRoot, 'work') })
 console.log('POST workspace =', wsSet.status, JSON.stringify({ workspace: wsSet.json.workspace }))
-console.log('工作空间目录已建 =', existsSync('F:\\dsh_plugins\\_probe\\work'))
+console.log('工作空间目录已建 =', existsSync(join(tmpRoot, 'work')))
 
 const badWs = await call('POST', { workspace: 'work' })
 console.log('POST workspace 相对路径 =', badWs.status, JSON.stringify(badWs.json))

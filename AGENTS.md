@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件给在本仓库工作的编码代理。动手前先读这里，再看 `docs/ROADMAP.md` 与 `docs/DETAIL.md`。
+本文件给在本仓库工作的编码代理。动手前先读这里，再看 `docs/DETAIL.md`。
 
 ## 项目
 
@@ -37,7 +37,6 @@
 | `test/mainline.test.mjs` | 主线账本：生成、旧 ID 复用、未知 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留 |
 | `test/mainline-close.test.mjs` | 主线收口：list 排序、close 写状态与 `- 收口：`、幂等、未知 ID 候选、非法状态、force 重开、单行收口、完成→放弃、并发写、`POST /mainline` 路由 |
 | `docs/DETAIL.md` | 机制与配置细节 |
-| `docs/ROADMAP.md` | 需求清单，一需求一 ID |
 
 ## 命令
 
@@ -59,7 +58,7 @@ node test/board-start.test.mjs     # 单跑
 node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件）
 ```
 
-测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-index` 与 `_probe` 作为临时根，不要指向真实的 `~/.dsh/dsh-work-summary`。
+测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-index`、`test/.tmp-route` 作为临时根，从测试文件自身位置（`import.meta.url`）或仓库根 cwd 推导，不要再写死任何绝对路径；也不要指向真实的 `~/.dsh/dsh-work-summary`。
 
 ## 编码约定
 
@@ -76,14 +75,14 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 - 工作区不靠登记：`collect-day.ps1` 从 `session.v4.jsonl.zstd` 的 `cwd` 自动发现近两天有活动的根，工作区数量上限 12、单区文件 400、仓库 12、目录 20000；只精确忽略 `HOME` 本身（家目录下的项目仍可发现），`_工作区.md` 只用于别名（`- <绝对路径> = <显示名>`）与忽略（`- <绝对路径>`），`<!-- -->` 注释块不生效；`settings.json` 的 `workspace` 是额外固定的根，可留空，但显式也不接受盘符根。子工作区从父区扫描中剪掉，避免重复计数。
 - 计划任务按标题识别。日报的 `findOwnTask` 会排除提示词含 `work_summary_period` 的任务；周期提示词不要写 `dsh-work-summary`，否则可能被日报认领。
 - 本地索引是派生缓存：`index.db`（含 `-wal`/`-shm`）可随时删除，`/state` 必须能自动重建。索引失败只写日志并回退文件路径，不得阻断日报/周期落盘。索引表结构/解析口径变化时升 `INDEX_SCHEMA_VERSION` 或 `INDEX_PARSER_VERSION`，让旧库自动重建而不是原地迁移。
-- 测试与脚本不得写入真实数据目录；临时文件放 `test/`、`_probe/`，并确认已在 `.gitignore` 中。
+- 测试与脚本不得写入真实数据目录；临时文件放 `test/.tmp-*`（从测试文件位置推导）并确认已在 `.gitignore` 中；`_probe/` 仍被忽略，留给手工探针。
 
 ## 改动流程
 
-1. 先确认需求在 `docs/ROADMAP.md` 有 ID；只增不改号，完成时标「已完成」并补「实际改动」。
+1. 需求先与用户确认范围与验收口径；`docs/ROADMAP.md` 已于 2026-12-09 按用户要求删除、不再维护需求 ID，背景与约束以 `docs/DETAIL.md`、本文件基线与提交记录为准。
 2. Host、客户端、`PROMPT.md`、文档一起改；只改 Host 不会有客户端入口，只改客户端不会创建任务。
 3. 新行为补测试：成功路径、拒绝路径、重复执行的幂等性（例如同一区间第二次推看板为 0）。
-4. 功能变更升 `package.json` 版本；README 保持 GitHub 首页的简短版，细节放 `docs/DETAIL.md`。
+4. 功能变更升 `package.json` 版本；发版一条命令 `npm run release -- --current "一句话说明"`（脚本验证语法 + `npm test`、写 `docs/CHANGELOG.md`、commit + tag，不自动 push；`--dry-run` 只看流程，`--skip-tests` 跳过测试）。README 保持 GitHub 首页的简短版，细节放 `docs/DETAIL.md`。
 5. 提交前跑 `npm run check` 与 `npm test`；Host 改动需要重启 DSH 才生效，客户端页面刷新后加载。
 6. 除非用户明确要求，不要 `git commit`；结束时说明改了哪些文件、测试结果、是否重启生效。
 

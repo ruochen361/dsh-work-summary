@@ -26,7 +26,7 @@
     "PROMPT.md",
     "README.md",
     "locale/*.json",
-    "docs/DETAIL.md",
+    "docs",
     "icon.svg",
     "LICENSE"
   ],
@@ -44,7 +44,8 @@
   },
   "scripts": {
     "test": "node test/args.test.mjs && node test/stats.test.mjs && node test/markdown.test.mjs && node test/workspace.test.mjs && node test/mainline.test.mjs && node test/mainline-close.test.mjs && node test/board-start.test.mjs && node test/route.test.mjs && node test/index.test.mjs && node test/push.test.mjs && node test/period.test.mjs && node test/quality.test.mjs && node test/archive.test.mjs && node test/usage.test.mjs",
-    "check": "node --check index.js && node --check index-db.js && node --check client.js"
+    "check": "node --check index.js && node --check index-db.js && node --check client.js",
+    "release": "node scripts/release.mjs"
   },
   "dsh": {
     "bundle": {

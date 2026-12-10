@@ -1,5 +1,9 @@
 // 只测客户端统计页的纯逻辑：趋势补零、看板交付计数，不启浏览器。
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
+
+const repoRoot = join(import.meta.dirname, '..')
+const novelRoot = join(import.meta.dirname, '..', '..', 'novel')
 
 let spec = null
 globalThis.window = {
@@ -96,9 +100,9 @@ const collectText = (node) => {
 const panel = MainlinePanel({
   today: '2026-11-27',
   mainlines: [
-    { id: 'M-2026-11-25-01', title: '日报主线面板', workspace: 'F:\\dsh_plugins\\dsh-work-summary', status: '受阻', lastOutput: '2026-11-20', stallDays: 7 },
-    { id: 'M-2026-11-24-02', title: '周期聚合', workspace: 'F:\\novel', status: '进行中', lastOutput: '2026-11-26', stallDays: 1 },
-    { id: 'M-2026-11-20-03', title: '已收尾的交付', workspace: 'F:\\novel', status: '完成', lastOutput: '2026-11-20', stallDays: 7 },
+    { id: 'M-2026-11-25-01', title: '日报主线面板', workspace: repoRoot, status: '受阻', lastOutput: '2026-11-20', stallDays: 7 },
+    { id: 'M-2026-11-24-02', title: '周期聚合', workspace: novelRoot, status: '进行中', lastOutput: '2026-11-26', stallDays: 1 },
+    { id: 'M-2026-11-20-03', title: '已收尾的交付', workspace: novelRoot, status: '完成', lastOutput: '2026-11-20', stallDays: 7 },
   ],
 })
 const panelText = collectText(panel)

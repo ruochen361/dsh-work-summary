@@ -19,7 +19,6 @@ _归档/
 看板.md
 _日志/
 settings.json
-docs/ROADMAP.md
 index.db
 index.db-wal
 index.db-shm
@@ -27,6 +26,7 @@ index.db.bad-*
 
 # 探针 / 测试临时目录
 _probe/
+test/.tmp-route/
 test/.tmp-period/
 test/.tmp-quality/
 test/.tmp-archive/

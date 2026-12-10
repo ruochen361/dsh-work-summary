@@ -3,8 +3,10 @@
 [![npm version](https://img.shields.io/npm/v/dsh-work-summary?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-work-summary)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-work-summary?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-work-summary)
 [![dsh](https://img.shields.io/badge/dsh-0.2.2--rc.5%20~%200.2.x-4D6BFE)](#安装)
-[![dshfind](https://img.shields.io/badge/dshfind-插件页-4D6BFE)](https://dshfind.com/zh/plugins/ruochen361/dsh-work-summary)
+[![dshfind](https://dshfind.com/api/badge/ruochen361/dsh-work-summary?lang=zh)](https://dshfind.com/zh/plugins/ruochen361/dsh-work-summary?ref=badge)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+
+![从会话痕迹写出六段日报，校验后把明日开场清单推进看板](docs/preview.svg)
 
 DeepSeek Harness 插件：定时生成日报、周报、月报。采集、结构校验、落盘、推看板交给工具，模型只写正文。
 
@@ -82,7 +84,7 @@ npm test        # 假 ctx 驱动工具、路由、计划任务、周期聚合、
 
 测试会启动 `pwsh`，在受限沙箱里需完整权限。仓库：`index.js`（Host）、`client.js`（侧边栏）、`scripts/*.ps1`（采集/看板）、`PROMPT.md`（正文规则）。
 
-详细说明见 [docs/DETAIL.md](docs/DETAIL.md)，需求清单见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+详细说明见 [docs/DETAIL.md](docs/DETAIL.md)。
 
 ## 许可
 

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = join(process.cwd(), 'test', '.tmp-quality')
+const repoRoot = process.cwd()
 process.env.DSH_WORK_SUMMARY_HOME = join(root, 'home')
 rmSync(root, { recursive: true, force: true })
 mkdirSync(join(root, 'data'), { recursive: true })
@@ -60,7 +61,7 @@ const normalReport = [
   '# 工作日报 · 2026-11-21',
   '',
   '## 一、今日概览',
-  '今天完成日报质量自检，主要改动在 F:\\dsh_plugins\\dsh-work-summary\\index.js 和 client.js，核心逻辑已拆成独立函数。',
+  `今天完成日报质量自检，主要改动在 ${join(repoRoot, 'index.js')} 和 client.js，核心逻辑已拆成独立函数。`,
   '',
   '## 二、做了什么',
   '- 在 scripts\\collect-day.ps1 增加采集字段，并更新 test\\route.test.mjs 的断言。',
@@ -70,7 +71,7 @@ const normalReport = [
   '## 三、结果与产出',
   '| 产出物 | 路径 | 状态 |',
   '|---|---|---|',
-  '| 软校验 | F:\\dsh_plugins\\dsh-work-summary\\index.js | 完成 |',
+  `| 软校验 | ${join(repoRoot, 'index.js')} | 完成 |`,
   '| 回归测试 | test\\quality.test.mjs | 完成 |',
   '',
   '## 四、问题与风险',
@@ -78,7 +79,7 @@ const normalReport = [
   '',
   '## 五、后续建议',
   '1. 运行 `npm test`，再跑 `npm run check`。',
-  '2. 打开 F:\\dsh_plugins\\dsh-work-summary\\docs\\DETAIL.md 核对文案。',
+  `2. 打开 ${join(repoRoot, 'docs', 'DETAIL.md')} 核对文案。`,
   '',
   '## 六、明日开场清单',
   '1. 跑 `npm test`。',

@@ -1,10 +1,14 @@
 // 主线账本：落盘生成、旧 ID 复用不重复、陌生旧 ID 拒绝、挂起提醒、采集第 7 节。
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const home = 'F:\\dsh_plugins\\dsh-work-summary\\test\\.tmp-mainline\\home'
-const data = 'F:\\dsh_plugins\\dsh-work-summary\\test\\.tmp-mainline\\data'
-const ws = 'F:\\dsh_plugins\\dsh-work-summary\\test\\.tmp-mainline\\ws'
+const testDir = dirname(fileURLToPath(import.meta.url))
+const tmpRoot = join(testDir, '.tmp-mainline')
+const home = join(tmpRoot, 'home')
+const data = join(tmpRoot, 'data')
+const ws = join(tmpRoot, 'ws')
 process.env.DSH_WORK_SUMMARY_HOME = home
 for (const dir of [home, data, ws]) rmSync(dir, { recursive: true, force: true })
 mkdirSync(ws, { recursive: true })
@@ -156,7 +160,7 @@ if (!/状态只能是/.test(badStatus)) throw new Error(`非法状态应报错�
 const collect = spawnSync('pwsh', [
   '-NoProfile', '-File', 'scripts/collect-day.ps1',
   '-Date', '2026-12-02', '-ReportDir', data, '-Workspace', ws, '-NoSessions',
-], { cwd: 'F:\\dsh_plugins\\dsh-work-summary', stdio: 'inherit' })
+], { cwd: join(testDir, '..'), stdio: 'inherit' })
 if (collect.status !== 0) throw new Error(`采集失败：退出码 ${collect.status}`)
 const source = readFileSync(`${data}\\_源数据\\2026-12-02.md`, 'utf8')
 if (!/## 7\. 未清主线/.test(source)) throw new Error('源数据缺少第 7 节')

@@ -1,9 +1,12 @@
 // 主线收口：工具 close/status/list、未知 ID 建议、幂等、force 规则、原子写与并发、HTTP 路由。
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const root = 'F:\\dsh_plugins\\dsh-work-summary\\test\\.tmp-mainline-close'
-const home = `${root}\\home`
-const data = `${root}\\data`
+const root = join(dirname(fileURLToPath(import.meta.url)), '.tmp-mainline-close')
+const home = join(root, 'home')
+const data = join(root, 'data')
+const wsLabel = join(root, 'ws')
 process.env.DSH_WORK_SUMMARY_HOME = home
 rmSync(root, { recursive: true, force: true })
 mkdirSync(home, { recursive: true })
@@ -47,7 +50,7 @@ function entryText(item) {
   const lines = [
     `## ${item.id} ${item.title}`,
     '',
-    `- 工作区：F:\\dsh_plugins\\dsh-work-summary`,
+    `- 工作区：${wsLabel}`,
     `- 状态：${item.status}`,
     `- 首次产出：${item.first ?? item.last}`,
     `- 最近产出：${item.last}`,
@@ -247,17 +250,17 @@ function raceReport(date, mainlineId) {
     '',
     '| 主线 | 工作区 | 今日产出 | 状态 | 下一步 |',
     '|---|---|---|---|---|',
-    `| ${mainlineId} 并发保存 | \`F:\\dsh_plugins\\dsh-work-summary\` | 加并发用例 | 进行中 | 跑回归 |`,
+    `| ${mainlineId} 并发保存 | \`${wsLabel}\` | 加并发用例 | 进行中 | 跑回归 |`,
     '',
     '并发窗口里保存日报，验证账本写在队列内重读，不会覆盖同一时刻发生的收口。',
     '',
     '## 二、做了什么',
     '',
-    '### 测试工作区（`F:\\dsh_plugins\\dsh-work-summary`）',
+    `### 测试工作区（\`${wsLabel}\`）`,
     '',
     `#### ${mainlineId} 并发保存`,
     '',
-    '- 工作区：F:\\dsh_plugins\\dsh-work-summary',
+    `- 工作区：${wsLabel}`,
     '- 状态：进行中',
     '- 判据：npm test 通过',
     '',

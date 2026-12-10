@@ -268,7 +268,6 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 | `test/workspace.test.mjs` | 工作区发现：自动发现、`_工作区.md` 别名与忽略、父子去重、无会话回退 |
 | `test/mainline.test.mjs` | 主线账本：落盘生成、旧 ID 复用不重复、未知旧 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留 |
 | `docs/DETAIL.md` | 本文：机制、计划任务、设置路由、完整配置与限制 |
-| `docs/ROADMAP.md` | 需求清单，一需求一 ID；完成时补「实际改动」 |
 | `PROMPT.md` | 运行期正文规则，改完下一轮生成生效 |
 | `test/route.test.mjs` | 假 ctx 驱动 Host：工具、路由、计划任务、参数校验、热力图统计、看板写回 |
 | `test/period.test.mjs` | 周期聚合：四节、命名、offset、看板去重、非法区间 |
