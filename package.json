@@ -1,6 +1,6 @@
 {
   "name": "dsh-work-summary",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Daily, weekly and monthly work reports for DeepSeek Harness: collect traces, write and validate reports, push next actions onto the board.",
   "repository": {
     "type": "git",

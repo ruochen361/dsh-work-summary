@@ -34,7 +34,7 @@
 | `test/markdown.test.mjs` | 正文表格：表头合成、对齐、列裁剪补空、转义竖线、无分隔行回退纯文本 |
 | `test/workspace.test.mjs` | 工作区发现：会话 cwd 自动发现、`_工作区.md` 别名与忽略、父子去重、无会话回退 |
 | `test/usage.test.mjs` | 投入统计：单日 token/活跃/模型/工具/等你确认、按工作区与未归属、区间求和与覆盖天数、Host 软校验与周期草稿 |
-| `test/mainline.test.mjs` | 主线账本：生成、旧 ID 复用、未知 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留 |
+| `test/mainline.test.mjs` | 主线账本：生成、旧 ID 复用、未知 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留、已收口拒绝重开 |
 | `test/mainline-close.test.mjs` | 主线收口：list 排序、close 写状态与 `- 收口：`、幂等、未知 ID 候选、非法状态、force 重开、单行收口、完成→放弃、并发写、`POST /mainline` 路由 |
 | `docs/DETAIL.md` | 机制与配置细节 |
 
@@ -68,7 +68,7 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 - 周区间以周一为起点；计划任务时间使用 `scheduleTimeZone`（默认 `Asia/Shanghai`），「今天」用 `dateInZone`。
 - 日报固定六节（`SECTIONS`），周报/月报固定四节；缺节、正文过短、含 `TODO`/`待填`/`{{` 必须在写文件前抛错。
 - 日报质量软校验只返回 `warnings` 并拼进 `text`，不得阻断落盘；阈值 `quality.minEvidence` 默认 3，支持嵌套与扁平点号键。
-- 主线是「一次完整交付」，可以跨天跨工作区；日报用 `#### M-YYYY-MM-DD-NN 标题` 标记（序号固定两位），`daily_report_save` 是日报进账本的唯一入口，`daily_report_mainline`（`close` / `status`）与面板「收口」是唯一的直接改状态入口：先校验引用（未知旧 ID、新 ID 缺小节、缺 `- 状态：` 行、非法状态、单数字序号都报错且日报与账本都不写），再合并（旧 ID 不追加、首次产出取小、最近产出取大；状态与判据只在日报日期不早于最近产出时更新，补写旧日报不回拨）。挂起阈值 `mainline.stallDays` 默认 3，判定在 `mainlineView`，采集第 7 节与周期首节用同一规则。
+- 主线是「一次完整交付」，可以跨天跨工作区；日报用 `#### M-YYYY-MM-DD-NN 标题` 标记（序号固定两位），`daily_report_save` 是日报进账本的唯一入口，`daily_report_mainline`（`close` / `status`）与面板「收口」是唯一的直接改状态入口：先校验引用（未知旧 ID、新 ID 缺小节、缺 `- 状态：` 行、非法状态、单数字序号都报错且日报与账本都不写），再合并（旧 ID 不追加、首次产出取小、最近产出取大；状态与判据只在日报日期不早于最近产出时更新，补写旧日报不回拨）。已收口的主线不允许被日报改回「进行中 / 受阻」，写盘前直接报错，重开必须显式调用 `daily_report_mainline status force:true`。挂起阈值 `mainline.stallDays` 默认 3，判定在 `mainlineView`，采集第 7 节与周期首节用同一规则。
 - 收口只改状态与 `- 收口：YYYY-MM-DD`，不动 `- 最近产出：`；已是目标状态幂等返回 `changed: false`；「完成」改回「进行中 / 受阻」必须 `force: true` 且清掉收口日期（完成 → 放弃保留）。工具、路由与 `daily_report_save` 写账本共用 `queueLedgerWrite` 进程内串行，队列内必须重读账本再合并（否则保存会拿旧快照盖掉同时发生的收口），写临时文件后 `rename`、回读条目数，失败不留半截账本。
 - 看板按标题/条目指纹去重；周报/月报推最后一节，调用 `push-to-board.ps1 -Section <末节名>`。条目优先级/截止日/状态用 `-Update` 改，页面走 `POST /dsh-work-summary/board`。同一 `#h` 指纹可能跨小节重复（完成后又被重新加进待办），页面写回带 `section`、脚本对应 `-InSection`；不带小节时按完整指纹标签匹配，多条命中报错并列出候选行与小节。日报清单的 `- [ ]` 勾选框在推看板时剥掉，`[x]` / `✅` 视为已办跳过。
 - 看板「开工」是纯客户端：先按条目正文里的绝对路径（最长匹配，父子工作区落得更深）或主线 ID 在 `_主线.md` 登记的工作区选会话根，推断不出才用当前会话的工作区、再退第一个；然后 `sessions.create` → `sessions.using` 里 `session.prompt(..., 'queue')` 确认发送成功 → `uiWorkspace.openSession`；不改 Host 路由与看板文件。

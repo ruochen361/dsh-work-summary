@@ -1056,7 +1056,7 @@ if (-not (Test-Path $ledgerPath)) {
   foreach ($line in (Get-Content $ledgerPath -Encoding UTF8)) {
     if ($line -match '^##\s+(M-\d{4}-\d{2}-\d{2}-\d{2})\s*(.*)$') {
       $cur = [pscustomobject]@{
-        Id = $Matches[1]; Title = $Matches[2].Trim(); Workspace = ''; Status = '进行中'; Last = ''
+        Id = $Matches[1]; Title = $Matches[2].Trim(); Workspace = ''; Status = '进行中'; Last = ''; ClosedAt = ''
       }
       $entries += $cur
       continue
@@ -1065,6 +1065,7 @@ if (-not (Test-Path $ledgerPath)) {
     if ($line -match '^-\s*工作区：\s*(.+)$') { $cur.Workspace = $Matches[1].Trim() }
     elseif ($line -match '^-\s*状态：\s*(.+)$') { $cur.Status = $Matches[1].Trim() }
     elseif ($line -match '^-\s*最近产出：\s*(.+)$') { $cur.Last = $Matches[1].Trim() }
+    elseif ($line -match '^-\s*收口：\s*(.+)$') { $cur.ClosedAt = $Matches[1].Trim() }
   }
   $openEntries = @($entries | Where-Object { $_.Status -ne '完成' -and $_.Status -ne '放弃' })
   if ($openEntries.Count -eq 0) {
@@ -1088,6 +1089,22 @@ if (-not (Test-Path $ledgerPath)) {
     }
     Add-Line ''
     Add-Line ("受阻判定：未完成、未放弃，且最近产出距今 ≥ {0} 天（mainline.stallDays）。" -f $StallDays)
+  }
+  # 已收口的主线不需要推进，但日报仍可能从上一份续写；单列最近 7 天，给写日报的模型一个正面信号。
+  $recentClosed = @($entries | Where-Object {
+    ($_.Status -eq '完成' -or $_.Status -eq '放弃') -and
+    $_.ClosedAt -match '^\d{4}-\d{2}-\d{2}$' -and
+    ([datetime]::ParseExact($_.ClosedAt, 'yyyy-MM-dd', $null) -ge $day.AddDays(-7))
+  })
+  if ($recentClosed.Count -gt 0) {
+    Add-Line ''
+    Add-Line '### 最近已收口（近 7 天，不要再写成进行中）'
+    Add-Line ''
+    Add-Line '| 主线 | 标题 | 状态 | 收口日期 |'
+    Add-Line '|---|---|---|---|'
+    foreach ($e in $recentClosed) {
+      Add-Line ("| {0} | {1} | {2} | {3} |" -f $e.Id, $e.Title, $e.Status, $e.ClosedAt)
+    }
   }
 }
 Add-Line ''

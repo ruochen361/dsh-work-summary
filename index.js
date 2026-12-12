@@ -817,6 +817,19 @@ function validateReportMainlines(content, blocks, date, ledger) {
       problems.push(`主线 ${block.id} 缺少 \`- 状态：\` 行：只能是 进行中 / 完成 / 受阻 / 放弃`)
     } else if (!block.status) {
       problems.push(`主线 ${block.id} 的状态只能是 进行中 / 完成 / 受阻 / 放弃，收到：${block.statusRaw}`)
+    } else {
+      // 已收口的主线不允许被日报静默重开：状态是声明值，重开必须显式走 daily_report_mainline。
+      const entry = ledger.find(item => item.id === block.id)
+      const sealed = entry && (entry.status === '完成' || entry.status === '放弃')
+      const forward = entry && (!entry.last || date >= entry.last)
+      if (sealed && forward && (block.status === '进行中' || block.status === '受阻')) {
+        const sealedAt = entry.closedAt || entry.last || '未知日期'
+        problems.push(
+          `主线 ${block.id} 已于 ${sealedAt} 收口（${entry.status}），日报又写成「${block.statusRaw}」，`
+          + '这会把已交付的主线改回未完成。二选一：不重开就把这节改成 `- 状态：完成`；'
+          + `确要重开，先调用 daily_report_mainline { action: "status", id: "${block.id}", status: "进行中", force: true }，再重新保存。`,
+        )
+      }
     }
   }
   // 单数字序号不会被上面的正则识别，会静默漏账；这里单独点出来，让写的人补成两位。
@@ -848,6 +861,11 @@ function mergeLedger(ledger, blocks, date) {
     }
     // 补写旧日报只补证据；状态与判据进度只在「不早于最近产出」时更新，避免把完成回拨成进行中。
     const forward = !entry.last || date >= entry.last
+    // 已收口的主线被日报再次写成「进行中 / 受阻」：不再视为重开，整节按历史回放处理，
+    // 状态 / 收口 / 判据 / 最近产出都保持账本原样；正常路径下 validateReportMainlines 已拒绝。
+    const reopen = forward && (entry.status === '完成' || entry.status === '放弃')
+      && (block.status === '进行中' || block.status === '受阻')
+    if (reopen) continue
     if (block.title) entry.title = block.title
     if (block.workspace) entry.workspace = block.workspace
     if (forward && block.status) entry.status = block.status
@@ -1948,6 +1966,21 @@ export function apply(ctx, rawConfig) {
               total: { type: 'integer' },
             },
           },
+          closedMainlines: {
+            type: 'array',
+            description: '最近 7 天已收口的主线：写日报时不要再写成进行中。',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'title', 'status', 'closedAt'],
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                status: { type: 'string' },
+                closedAt: { type: 'string' },
+              },
+            },
+          },
           usageLine: { type: 'string', description: '一行式投入汇总，可直接写进日报「一、今日概览」。' },
           template: { type: 'string' },
         },
@@ -1958,6 +1991,9 @@ export function apply(ctx, rawConfig) {
           + (value.workspaces?.length
             ? `\n\n工作区（近两天活跃）：\n${value.workspaces.map(w => `- ${w.name} \`${w.path}\`（会话 ${w.sessions}，当日改动 ${w.files}）`).join('\n')}`
             : '\n\n未发现活跃工作区。')
+          + (value.closedMainlines?.length
+            ? `\n\n最近已收口（不要再写成进行中）：\n${value.closedMainlines.map(item => `- ${item.id} ${item.title}（${item.status}${item.closedAt ? `，收口 ${item.closedAt}` : ''}）`).join('\n')}`
+            : '')
           + (value.usageLine
             ? `\n\n投入（写进「一、今日概览」表下，数字照抄）：\n${value.usageLine}`
             : '')
@@ -1999,6 +2035,24 @@ export function apply(ctx, rawConfig) {
       const headings = lines.filter(line => /^##\s/.test(line)).map(line => line.trim())
       const board = await readBoard(config.reportDir)
       const usage = parseUsageComment(text)
+      // 近 7 天已收口的主线：给写日报的模型一个正面信号，避免把已交付的条目续写成进行中。
+      let closedMainlines = []
+      try {
+        const views = mainlineView(
+          parseLedger(await readTextIfExists(join(config.reportDir, LEDGER_FILE))),
+          date,
+          stallDaysOf(config),
+        )
+        closedMainlines = views
+          .filter((view) => {
+            if (view.status !== '完成' && view.status !== '放弃') return false
+            const anchor = view.closedAt || view.lastOutput
+            return !anchor || daysBetween(anchor, date) <= 7
+          })
+          .map(view => ({ id: view.id, title: view.title, status: view.status, closedAt: view.closedAt }))
+      } catch {
+        closedMainlines = []
+      }
       return {
         date,
         sourcePath: join(config.reportDir, '_源数据', `${date}.md`),
@@ -2007,6 +2061,7 @@ export function apply(ctx, rawConfig) {
         headings,
         workspaces: parseWorkspaceTable(text),
         boardOpen: board.open.length,
+        closedMainlines,
         // 没有投入节时两个字段都不出现，避免把 null 塞给声明为 object 的输出 schema。
         ...(usage ? { usage, usageLine: usageSummaryLine(usage) } : {}),
         template: buildTemplate(date),

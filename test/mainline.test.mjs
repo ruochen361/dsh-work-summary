@@ -219,7 +219,7 @@ writeFileSync(ledgerPath, ledger, 'utf8')
 await saveReport('2026-12-09', [{ id: 'M-2026-11-27-02', title: '主线账本', status: '进行中' }])
 if (!/- 备注：等 0\.3\.2 一起发/.test(ledgerText())) throw new Error('保存后账本备注丢了')
 
-// 12. 日报把已收口的主线写回「进行中」= 重开：收口日期要跟着清掉。
+// 12. 日报把已收口的主线写回「进行中」= 拒绝：重开必须显式走 daily_report_mainline。
 function appendSealed(mainlineId, status, closedAt) {
   const block = [
     '',
@@ -241,10 +241,32 @@ function ledgerBlock(mainlineId) {
 }
 
 appendSealed('M-2026-12-10-01', '完成', '2026-12-10')
-await saveReport('2026-12-11', [{ id: 'M-2026-12-10-01', title: '收口回归', status: '进行中' }])
+const sealedBefore = ledgerText()
+let reopenRejected = ''
+try {
+  await saveReport('2026-12-11', [{ id: 'M-2026-12-10-01', title: '收口回归', status: '进行中' }])
+} catch (error) {
+  reopenRejected = String(error.message)
+}
+if (!/已于 2026-12-10 收口/.test(reopenRejected)) {
+  throw new Error(`日报重开已收口主线应被拒绝，实际：${reopenRejected}`)
+}
+if (!/daily_report_mainline/.test(reopenRejected)) throw new Error('拒绝信息应给出显式重开入口')
+if (existsSync(reportPath('2026-12-11'))) throw new Error('拒绝重开时不应写日报')
+if (ledgerText() !== sealedBefore) throw new Error('拒绝重开时不应改账本')
 let sealed = ledgerBlock('M-2026-12-10-01')
-if (!/- 状态：进行中/.test(sealed)) throw new Error('日报写「进行中」后状态没有更新')
-if (/- 收口：/.test(sealed)) throw new Error('日报重开后还留着收口日期')
+if (!/- 状态：完成/.test(sealed) || !/- 收口：2026-12-10/.test(sealed)) {
+  throw new Error('拒绝重开后账本状态或收口日期被改动')
+}
+
+// 12.1 显式 force 重开后，同一份日报再保存才允许，并清掉收口日期。
+const mainlineTool = tools.find(tool => tool.name === 'daily_report_mainline')
+if (!mainlineTool) throw new Error('未注册 daily_report_mainline')
+await mainlineTool.execute({ action: 'status', id: 'M-2026-12-10-01', status: '进行中', force: true }, { signal: undefined })
+await saveReport('2026-12-11', [{ id: 'M-2026-12-10-01', title: '收口回归', status: '进行中' }])
+sealed = ledgerBlock('M-2026-12-10-01')
+if (!/- 状态：进行中/.test(sealed)) throw new Error('显式重开后状态应为进行中')
+if (/- 收口：/.test(sealed)) throw new Error('显式重开后应收掉口日期')
 
 // 13. 日报没提到的主线：收口日期原样保留，不能被顺手清掉。
 appendSealed('M-2026-12-10-02', '完成', '2026-12-11')
