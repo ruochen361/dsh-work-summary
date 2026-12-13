@@ -60,6 +60,8 @@ node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件
 
 测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-index`、`test/.tmp-route` 作为临时根，从测试文件自身位置（`import.meta.url`）或仓库根 cwd 推导，不要再写死任何绝对路径；也不要指向真实的 `~/.dsh/dsh-work-summary`。
 
+测试里要**捕获并断言 pwsh 的中文输出**时，不能直接 `pwsh -File script.ps1` + `{encoding:'utf8'}`：管道重定向下 pwsh 按系统 ANSI（中文系统 936）写 stdout，Node 按 utf8 解码成乱码，断言就假失败。做法和 Host 的 `runScript` 一致——`-Command` 里先 `[Console]::OutputEncoding = $OutputEncoding = [System.Text.Encoding]::UTF8`，再用单引号引用脚本与参数（参数里的 `'` 翻倍），见 `test/push.test.mjs` 的 `push()`。
+
 ## 编码约定
 
 - Node ESM；2 空格缩进、单引号、不写分号，跟随现有文件风格。

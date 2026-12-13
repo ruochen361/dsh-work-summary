@@ -43,9 +43,19 @@ writeFileSync(reportPath, [
 ].join('\n'), 'utf8')
 
 function push() {
+  // 和 Host 一样走 -Command：管道重定向下 pwsh 默认按系统 ANSI（中文系统 936）
+  // 写 stdout，Node 按 utf8 解码会得到乱码，下面按中文断言的用例就全失效。
+  const quote = value => `'${String(value).replace(/'/g, "''")}'`
+  const command = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; '
+    + '$OutputEncoding = [System.Text.Encoding]::UTF8; '
+    + `& ${[
+      quote(join(process.cwd(), 'scripts', 'push-to-board.ps1')),
+      '-BoardPath', quote(boardPath),
+      '-Report', quote(reportPath),
+      '-Section', quote('六、明日开场清单'),
+    ].join(' ')}`
   const result = spawnSync('pwsh', [
-    '-NoProfile', '-NonInteractive', '-File', join(process.cwd(), 'scripts', 'push-to-board.ps1'),
-    '-BoardPath', boardPath, '-Report', reportPath, '-Section', '六、明日开场清单',
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command,
   ], { encoding: 'utf8' })
   assert.equal(result.status, 0, `推看板失败：${result.stderr || result.stdout}`)
   return result.stdout
