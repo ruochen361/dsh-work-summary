@@ -44,7 +44,7 @@
 - 父子工作区同时出现时，子区从父区扫描中剪掉，文件数不重复统计。
 - `settings.json` 的 `workspace` 是可选的额外固定根，留空就只按会话发现；给了就一直扫，即使当天没有会话。显式根也拒绝盘符根（`F:\` 这类整盘扫描没有意义）。
 - `_工作区.md` 在数据目录首次采集时自动生成：`## 别名` 支持 `- F:\history_novel = 小说`，`## 忽略` 支持 `- D:\scratch`；显式配置的根不受忽略影响。别名只影响显示名，路径仍是真实路径。`<!-- ... -->` 注释块里的示例不生效。
-- 找不到 zstd 或有会话解压失败时，源数据第 0 节会写明警告；不会静默当成「没有工作区」。
+- 找不到内置会话解压组件（Node 24 的 zstd 与 `scripts/zstd-frames.mjs`）或有会话解压失败时，源数据第 0 节会写明警告；不会静默当成「没有工作区」。
 - 一个工作区都没发现（没有会话、没有显式根）时，退回数据目录本身，并在源数据里写「未从会话发现工作区，退回指定根。」，不会产出空表。
 
 源数据第 0 节「工作区（近两天活跃）」是一张表：
@@ -95,7 +95,7 @@
 
 `collect-day.ps1` 在采集时就把投入算好，写进源数据第 3.5 节；日报、周报、月报只照抄，不重新估算。
 
-- 数据来源：`~/.dsh/sessions/**/session.v4.jsonl.zstd`（多 zstd frame，按 magic 逐帧解）。token 只认 `assistant/message.data.usage`（`inputTokens` / `outputTokens` / `cacheReadTokens` / `totalTokens`），`assistant/attempt` 里的 0 值占位不计。
+- 数据来源：`~/.dsh/sessions/**/session.v4.jsonl.zstd`（多 zstd frame，由 `scripts/zstd-frames.mjs` 按 RFC 8878 逐帧解）。token 只认 `assistant/message.data.usage`（`inputTokens` / `outputTokens` / `cacheReadTokens` / `totalTokens`），`assistant/attempt` 里的 0 值占位不计。
 - 活跃：会话内事件时间排序，相邻间隔封顶 5 分钟再求和；多个并行会话的活跃区间取并集，不直接相加。按工作区表里的「活跃」是组内并集，合计行是全工作区并集，所以合计可能小于各行之和。
 - 模型：`assistant/message` 首个 stream 块的时间（`time` 或 `time0`）到消息落盘时间。
 - 工具：`tool/call` → `tool/result` 按 callId 配对，单次封顶 10 分钟；`ask_user_question` 与 `plugin_manager` 属于「等你回话 / 审批」，单列 `等你确认`，不计入工具耗时。
@@ -116,9 +116,8 @@ Host 调 PowerShell 脚本时统一走 `runScript`：参数由 `psArg` 拼装，
 
 DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕获原生进程 stdout」的写法都会失败：`& zstd -d -c $file`、`& zstd -o $tmp $src`、`$x = & git ... 2>$null` 都踩同一个坑（`Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`），而且沙箱里 `Process.ExitCode` 可能是空值。
 
-- 解压：`Expand-ZstdLines` 用 `Start-Process -NoNewWindow -Wait -RedirectStandardOutput/-RedirectStandardError` 把结果落到 `$env:TEMP\dsh-session-<guid>.jsonl`，按「临时文件存在且非空」判成败，读完即删；失败计入 `sessionProblems['decompress']` 并在第 0 节告警，不会静默当成 0 会话。
+- 解压：不依赖外部 `zstd.exe`。`scripts/zstd-frames.mjs` 先按 RFC 8878 逐个 frame 走到帧尾，再交给 Node 24 内置 `node:zlib` 的 `zstdDecompressSync`；多帧不会只解第一帧，截断、尾随垃圾、保留块和声明长度不符都会报错。`Expand-ZstdLines` 选 `DSH_NODE_EXECUTABLE`（或 PATH 里的 Node），设置 `ELECTRON_RUN_AS_NODE=1` 后用 `Start-Process -NoNewWindow -Wait -RedirectStandardOutput/-RedirectStandardError` 把 JSONL 落到 `$env:TEMP\dsh-session-<guid>.jsonl`，按「产物文件存在且非空」判成败，读完即删；DSH 打包的 Electron 用这个环境变量才按 Node 运行，`Process.ExitCode` 可能为空，不能拿它判成败。失败计入 `sessionProblems['decompress']` 并在第 0 节告警，不会静默当成 0 会话。
 - Git：先 `& $gitExe --version 2>$null` 探一次，被拒就只在第 2 节写一行「受限环境跳过」，不再让整份源数据失败；循环内再被拒也只记一行。
-- 结果：受限模式下仍能发现工作区与解析会话，只少了 Git 明细；完整权限（或插件内由 Host 启动）时与之前一致。
 
 ## 计划任务
 
@@ -266,6 +265,7 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 | `test/index.test.mjs` | 本地索引：重建等价、新增/改写/删除增量对账、损坏三件套隔离、禁用回退、写后 upsert |
 | `README.md` | GitHub 首页的简短版：功能、安装、工具、常用配置、数据布局 |
 | `test/workspace.test.mjs` | 工作区发现：自动发现、`_工作区.md` 别名与忽略、父子去重、无会话回退 |
+| `test/zstd-frames.test.mjs` | 会话解压：多帧不丢、截断 / 尾随垃圾报错、空文件与 CLI 原子输出 |
 | `test/mainline.test.mjs` | 主线账本：落盘生成、旧 ID 复用不重复、未知旧 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留、已收口拒绝重开 |
 | `docs/DETAIL.md` | 本文：机制、计划任务、设置路由、完整配置与限制 |
 | `PROMPT.md` | 运行期正文规则，改完下一轮生成生效 |
@@ -280,15 +280,15 @@ DSH 文件沙箱会拒绝对命名管道的访问，PowerShell 里任何「捕�
 
 ```powershell
 npm run check   # node --check index.js / index-db.js / client.js
-npm test        # 十四份测试串行跑
+npm test        # 十五份测试串行跑
 ```
 
-测试会启动 `pwsh`；受限沙箱可能因命名管道拒绝访问，需要完整权限。`test/markdown.test.mjs` 与 `test/stats.test.mjs` 是纯客户端，不启动 `pwsh`，可以单独跑；`test/mainline-close.test.mjs` 是纯 Host（假 ctx），也不启动 `pwsh`；`test/index.test.mjs` 在 `node:sqlite` 不可用时自动 SKIP。测试只写 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-index`、`test/.tmp-usage`、`test/.tmp-push` 与 `_probe` 临时根，不碰真实数据目录。`mainline.test.mjs` 的 `pwsh` 子进程用 `stdio: 'inherit'`，在受限沙箱里也能跑（采集日志会直接打到终端）。
+测试会启动 `pwsh`；受限沙箱可能因命名管道拒绝访问，需要完整权限。`test/markdown.test.mjs` 与 `test/stats.test.mjs` 是纯客户端，不启动 `pwsh`，可以单独跑；`test/mainline-close.test.mjs` 是纯 Host（假 ctx），也不启动 `pwsh`；`test/zstd-frames.test.mjs` 只用 Node 内置 zstd，不启动 `pwsh`；`test/index.test.mjs` 在 `node:sqlite` 不可用时自动 SKIP。测试只写 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-index`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-zstd-frames` 与 `_probe` 临时根，不碰真实数据目录。`mainline.test.mjs` 的 `pwsh` 子进程用 `stdio: 'inherit'`，在受限沙箱里也能跑（采集日志会直接打到终端）。
 
 ## 限制
 
 - 代码（`scripts\` 与 `PROMPT.md`）随插件仓库走，`reportDir` 只放运行期数据；插件不改写它们，只调用。
-- 采集脚本依赖 `zstd.exe` 解析会话，缺失时该段自动降级为空。
+- 会话采集依赖 Node 24 的 `node:zlib` zstd 与 `scripts/zstd-frames.mjs`（DSH 自带的 Node 24 即可，不需要安装 `zstd.exe`）；解码失败时源数据第 0 节会明确告警。
 - 调用脚本走 `pwsh -Command`，命令开头固定把 `[Console]::OutputEncoding` 与 `$OutputEncoding` 设为 UTF-8。管道重定向下 pwsh 默认按系统 ANSI（936）写 stdout，Node 按 utf8 解码就会得到乱码，`已写入 N 条` 这类中文输出将解析失败；改动这行前请先跑一次 `daily_report_board show` 确认中文正常。
 - 计划任务只在 Host 运行时投递；关闭插件前请先停掉或改回插件自建的任务，否则投递到的会话会调用不到工具。
 - 日报只看文件与会话痕迹，线下工作仍需手动补一句。

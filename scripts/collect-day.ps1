@@ -260,32 +260,47 @@ function Merge-IntervalMs($intervals) {
   return $sum
 }
 
-# 解压会话文件：交给 Start-Process 把 stdout/stderr 重定向到文件，再读文件。
-# `& zstd -d -c` 或任何 `2>$null` 抓捕都要 PowerShell 自己建管道，受限沙箱会拒
-# （Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied）；Start-Process 的重定向是文件句柄，不受影响。
-function Expand-ZstdLines([string]$zstd, [string]$path) {
+# 解压会话文件：DSH 的 session.v4.jsonl.zstd 是逐条追加的多帧，用 Node 24 内置
+# zstd（同目录的 zstd-frames.mjs 按帧边界解），不需要外部 zstd.exe。
+# 用 Start-Process 把 stdout/stderr 重定向到文件再读，不建管道（受限沙箱会拒
+# `\\.\pipe\LOCAL\dotnet_...`）；也不直接 `&` Electron：它不会等待且退出码为空，
+# 改看助手原子写出的产物是否出现。
+function Expand-ZstdLines([string]$nodeExe, [string]$path) {
   $base = Join-Path ([System.IO.Path]::GetTempPath()) ("dsh-session-$([guid]::NewGuid().ToString('N'))")
   $tmp = "$base.jsonl"
   $out = "$base.out"
   $err = "$base.err"
   try {
-    $start = @{
-      FilePath               = $zstd
-      ArgumentList           = @('-q', '-d', '-f', '-o', ('"' + $tmp + '"'), ('"' + $path + '"'))
-      NoNewWindow            = $true
-      Wait                   = $true
-      RedirectStandardOutput = $out
-      RedirectStandardError  = $err
+    if (-not (Test-Path -LiteralPath $script:zstdHelper)) {
+      throw '未找到会话解压助手 scripts/zstd-frames.mjs'
     }
-    Start-Process @start | Out-Null
-    # 这里拿不到可靠的退出码（沙箱里 Process.ExitCode 恒为空），用产物判断成败。
+    $oldElectron = $env:ELECTRON_RUN_AS_NODE
+    try {
+      $env:ELECTRON_RUN_AS_NODE = '1'
+      $start = @{
+        FilePath               = $nodeExe
+        ArgumentList           = @(('"' + $script:zstdHelper + '"'), ('"' + $path + '"'), ('"' + $tmp + '"'))
+        NoNewWindow            = $true
+        Wait                   = $true
+        RedirectStandardOutput = $out
+        RedirectStandardError  = $err
+      }
+      Start-Process @start | Out-Null
+    } finally {
+      if ($null -eq $oldElectron) {
+        Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+      } else {
+        $env:ELECTRON_RUN_AS_NODE = $oldElectron
+      }
+    }
+    # 沙箱里 Process.ExitCode 恒为空；助手先写临时文件再改名，产物出现即成功。
     if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -eq 0) {
       $detail = ''
       if (Test-Path -LiteralPath $err) {
         $detail = (Get-Content -LiteralPath $err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
         if ($detail) { $detail = '：' + $detail.Trim() }
       }
-      throw "zstd 解压失败，该会话未计入$detail"
+      throw "内置 zstd 解压失败，该会话未计入$detail"
     }
     return @(Get-Content -LiteralPath $tmp -Encoding UTF8)
   } finally {
@@ -294,8 +309,6 @@ function Expand-ZstdLines([string]$zstd, [string]$path) {
 }
 
 function Read-SessionInfo($file) {
-  $zstd = (Get-Command zstd -ErrorAction SilentlyContinue).Source
-  if (-not $zstd) { $zstd = 'C:\Program Files\poppler\Library\bin\zstd.exe' }
   $info = [pscustomobject]@{
     File       = $file
     DirName    = $file.Directory.Parent.Name
@@ -322,13 +335,18 @@ function Read-SessionInfo($file) {
     CallInfo     = @{}
     ActiveIntervals = @()
   }
-  if (-not (Test-Path -LiteralPath $zstd)) {
-    $info.Error = '未找到 zstd，无法解析会话'
+  if (-not $script:zstdHelper -or -not (Test-Path -LiteralPath $script:zstdHelper)) {
+    $info.Error = '未找到会话解压助手 scripts/zstd-frames.mjs，无法解析会话'
+    $script:sessionProblems['zstd'] = $true
+    return $info
+  }
+  if (-not $script:nodeExe -or -not (Test-Path -LiteralPath $script:nodeExe)) {
+    $info.Error = '未找到 Node.js（DSH_NODE_EXECUTABLE 或 PATH），无法解析会话'
     $script:sessionProblems['zstd'] = $true
     return $info
   }
   try {
-    $raw = Expand-ZstdLines $zstd $file.FullName
+    $raw = Expand-ZstdLines $script:nodeExe $file.FullName
   } catch {
     $info.Error = $_.Exception.Message
     $script:sessionProblems['decompress'] = 1 + [int]$script:sessionProblems['decompress']
@@ -426,6 +444,11 @@ function Read-SessionInfo($file) {
 }
 
 $sessionProblems = @{ zstd = $false; decompress = 0 }
+$zstdHelper = Join-Path $PSScriptRoot 'zstd-frames.mjs'
+$nodeExe = $null
+foreach ($candidate in @($env:DSH_NODE_EXECUTABLE, (Get-Command node.exe -ErrorAction SilentlyContinue).Source, (Get-Command node -ErrorAction SilentlyContinue).Source)) {
+  if ($candidate -and (Test-Path -LiteralPath $candidate)) { $nodeExe = $candidate; break }
+}
 $sessionInfos = @()
 $sessRoot = Join-Path $DshHome 'sessions'
 if (-not $NoSessions -and (Test-Path $sessRoot)) {
@@ -699,7 +722,7 @@ if ($workspaces.Count -eq 0) {
   Add-Line "共 $($workspaces.Count) 个工作区（窗口 $($windowStart.ToString('yyyy-MM-dd')) ~ $Date，按会话活跃度排序）。"
   if ($allCount -gt $workspaces.Count) { Add-Line "> 另有 $($allCount - $workspaces.Count) 个未列出（上限 $maxWorkspaces）。" }
   if ($fallbackNote) { Add-Line "> $fallbackNote" }
-  if ($sessionProblems['zstd']) { Add-Line '> 警告：未找到 zstd，无法从 DSH 会话发现工作区（只扫指定根）。' }
+  if ($sessionProblems['zstd']) { Add-Line '> 警告：会话解压组件不可用，无法从 DSH 会话发现工作区（只扫指定根）。' }
   if ($sessionProblems['decompress'] -gt 0) { Add-Line "> 警告：$($sessionProblems['decompress']) 个会话解压失败，工作区可能漏列（见第 3 节）。" }
   Add-Line ''
   Add-Line '| 工作区 | 路径 | 近两天会话 | 近两天工具调用 | 当日改动文件 |'

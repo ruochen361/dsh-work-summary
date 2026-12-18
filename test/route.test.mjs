@@ -159,6 +159,9 @@ const ctx = {
 apply(ctx, { reportDir: probeData, index: { enabled: false }, mainline: { stallDays: 3650 } })
 await new Promise(resolve => setTimeout(resolve, 60))
 
+check(tasks.length === 3, '默认只托管日报、周报、月报三条任务，不创建兜底任务')
+check(!tools.some(item => item.name === 'daily_report_status'), '不应注册兜底检查用状态工具')
+
 console.log('tools =', tools.map(item => item.name).join(','))
 console.log('routes =', routes.map(item => item.path).join(','))
 console.log('计划任务 =', tasks.map(item => `${item.title}(${item.status})`).join(' | '))
@@ -422,4 +425,3 @@ for (const [label, args, pattern] of [
     console.log(label, '=', pattern.test(message) ? '已拒绝' : `报错不符：${message}`)
   }
 }
-

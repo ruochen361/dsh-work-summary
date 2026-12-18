@@ -36,3 +36,4 @@ test/.tmp-mainline-close/
 test/.tmp-usage/
 test/.tmp-push/
 test/.tmp-index/
+test/.tmp-zstd-frames/

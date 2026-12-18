@@ -2794,7 +2794,8 @@ function installSchedule(ctx, config) {
         }
       } else {
         const legacy = config.scheduleAdopt
-          ? items.find(task => task.status === 'active' && /collect-day\.ps1|daily_report_collect/.test(String(task.prompt ?? '')))
+          ? items.find(task => task.status === 'active'
+            && /collect-day\.ps1|daily_report_collect/.test(String(task.prompt ?? '')))
           : null
         if (legacy) {
           await scheduleCtx.schedule.edit({ id: legacy.id, action: 'update', patch: { prompt } })
@@ -2881,6 +2882,7 @@ function schedulePrompt(config) {
     '4. 回复：日报路径 + 写入看板条数 + 三条最重要结论（≤5 行）。',
     '',
     '只写有证据支撑的内容，推断标「推断：」；采集失败或数据缺失就写明原因，不要编造。当天几乎无产出就写短版。',
+    '禁止提权、请求沙箱升级或修改审批策略，也禁止自行解码会话文件或运行临时解码脚本；取证只能用插件工具、sourcePath 与采集结果。',
   ].join('\n')
 }
 

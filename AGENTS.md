@@ -20,6 +20,7 @@
 | `index-db.js` | 本地 SQLite 索引（`<reportDir>/index.db`）：schema、重建/对账、窗口查询、损坏隔离与降级；派生缓存，可删 |
 | `client.js` | 侧边栏面板与设置页 |
 | `scripts/collect-day.ps1` | 单日采集：从近两天有活动的 DSH 会话自动发现工作区，多根扫描改动 / Git / 产物；写 `_源数据/YYYY-MM-DD.md`；超过 60 个按季度归档到 `_归档` |
+| `scripts/zstd-frames.mjs` | 会话解压：按 RFC 8878 逐帧切分后用 Node 24 内置 zstd 解码，供 `collect-day.ps1` 调用；不依赖外部 `zstd.exe` |
 | `scripts/collect-range.ps1` | 区间采集，写 `_源数据/周期-from_to.md` |
 | `scripts/push-to-board.ps1` | 日报/周报/月报的末节推看板，按指纹去重；也可改条目优先级/截止日/状态 |
 | `PROMPT.md` | 日报/周期正文规则，运行期读取 |
@@ -33,6 +34,7 @@
 | `test/stats.test.mjs` | 统计页：趋势补零、7 日均值、默认 30 天窗口、看板交付计数、空看板、渲染冒烟 |
 | `test/markdown.test.mjs` | 正文表格：表头合成、对齐、列裁剪补空、转义竖线、无分隔行回退纯文本 |
 | `test/workspace.test.mjs` | 工作区发现：会话 cwd 自动发现、`_工作区.md` 别名与忽略、父子去重、无会话回退 |
+| `test/zstd-frames.test.mjs` | 会话解压：多帧不丢、截断 / 尾随垃圾报错、空文件与 CLI 原子输出（不启动 `pwsh`） |
 | `test/usage.test.mjs` | 投入统计：单日 token/活跃/模型/工具/等你确认、按工作区与未归属、区间求和与覆盖天数、Host 软校验与周期草稿 |
 | `test/mainline.test.mjs` | 主线账本：生成、旧 ID 复用、未知 ID 拒绝、挂起提醒、采集第 7 节、缺状态行 / 否定状态 / 单数字 ID、补写不回拨、备注保留、已收口拒绝重开 |
 | `test/mainline-close.test.mjs` | 主线收口：list 排序、close 写状态与 `- 收口：`、幂等、未知 ID 候选、非法状态、force 重开、单行收口、完成→放弃、并发写、`POST /mainline` 路由 |
@@ -41,12 +43,13 @@
 ## 命令
 
 ```powershell
-npm run check                      # node --check index.js && node --check index-db.js && node --check client.js
-npm test                           # stats + markdown + workspace + mainline + mainline-close + board-start + route + index + push + period + quality + archive + usage 十四份测试
+npm run check                      # node --check index.js && node --check index-db.js && node --check client.js && node --check scripts/zstd-frames.mjs
+npm test                           # args + stats + markdown + zstd-frames + workspace + mainline + mainline-close + board-start + route + index + push + period + quality + archive + usage 十五份测试
 node test/stats.test.mjs           # 单跑（纯客户端，不启动 pwsh）
 node test/index.test.mjs           # 单跑（node:sqlite 不可用时自动 SKIP）
 node test/markdown.test.mjs        # 单跑（纯客户端，不启动 pwsh）
-node test/workspace.test.mjs       # 单跑（启动 pwsh + zstd 造会话文件）
+node test/zstd-frames.test.mjs     # 单跑（纯 Node 内置 zstd，不启动 pwsh）
+node test/workspace.test.mjs       # 单跑（启动 pwsh，用内置 zstd 造多帧会话文件）
 node test/mainline.test.mjs        # 单跑（启动 pwsh 采集第 7 节）
 node test/mainline-close.test.mjs  # 单跑（纯 Host + 假 ctx，不启动 pwsh）
 node test/route.test.mjs           # 单跑
@@ -55,10 +58,10 @@ node test/period.test.mjs          # 单跑
 node test/quality.test.mjs         # 单跑
 node test/archive.test.mjs         # 单跑
 node test/board-start.test.mjs     # 单跑
-node test/usage.test.mjs           # 单跑（启动 pwsh + zstd 造会话文件）
+node test/usage.test.mjs           # 单跑（启动 pwsh，用内置 zstd 造多帧会话文件）
 ```
 
-测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-index`、`test/.tmp-route` 作为临时根，从测试文件自身位置（`import.meta.url`）或仓库根 cwd 推导，不要再写死任何绝对路径；也不要指向真实的 `~/.dsh/dsh-work-summary`。
+测试会启动 `pwsh`。在 DSH 沙箱里，受限模式会因命名管道报 `Access to the path '\\.\pipe\LOCAL\dotnet_...' is denied`，需要以完整权限运行；`mainline.test.mjs` 的子进程用 `stdio: 'inherit'`，受限模式下也能单跑。测试使用 `test/.tmp-period`、`test/.tmp-quality`、`test/.tmp-archive`、`test/.tmp-workspace`、`test/.tmp-mainline`、`test/.tmp-mainline-close`、`test/.tmp-usage`、`test/.tmp-push`、`test/.tmp-index`、`test/.tmp-route`、`test/.tmp-zstd-frames` 作为临时根，从测试文件自身位置（`import.meta.url`）或仓库根 cwd 推导，不要再写死任何绝对路径；也不要指向真实的 `~/.dsh/dsh-work-summary`。
 
 测试里要**捕获并断言 pwsh 的中文输出**时，不能直接 `pwsh -File script.ps1` + `{encoding:'utf8'}`：管道重定向下 pwsh 按系统 ANSI（中文系统 936）写 stdout，Node 按 utf8 解码成乱码，断言就假失败。做法和 Host 的 `runScript` 一致——`-Command` 里先 `[Console]::OutputEncoding = $OutputEncoding = [System.Text.Encoding]::UTF8`，再用单引号引用脚本与参数（参数里的 `'` 翻倍），见 `test/push.test.mjs` 的 `push()`。
 

@@ -5,6 +5,7 @@ import {
   existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 
 const root = join(process.cwd(), 'test', '.tmp-workspace')
 rmSync(root, { recursive: true, force: true })
@@ -22,17 +23,8 @@ function localToday() {
 }
 const today = localToday()
 
-function findZstd() {
-  const known = 'C:\\Program Files\\poppler\\Library\\bin\\zstd.exe'
-  if (existsSync(known)) return known
-  const where = spawnSync('where', ['zstd'], { encoding: 'utf8' })
-  return where.status === 0 ? where.stdout.split(/\r?\n/)[0].trim() : null
-}
-const zstd = findZstd()
-
-/** 造一个今天有活动的会话：cwd + 标题 + 两次工具调用。 */
+/** 造一个今天有活动的会话：cwd + 标题 + 两次工具调用。每行一帧，模拟 DSH 追加写入。 */
 function seedSession(cwd, tag) {
-  if (!zstd) return null
   const dir = join(home, 'sessions', `--${tag}--`, `session-${tag}`)
   mkdirSync(dir, { recursive: true })
   const now = Date.now()
@@ -42,12 +34,9 @@ function seedSession(cwd, tag) {
     { type: 'tool/call', data: { name: 'edit' }, time: now },
     { type: 'tool/call', data: { name: 'read' }, time: now },
   ]
-  const jsonl = join(dir, 'raw.jsonl')
-  writeFileSync(jsonl, lines.map(line => JSON.stringify(line)).join('\n') + '\n', 'utf8')
   const out = join(dir, 'session.v4.jsonl.zstd')
-  const packed = spawnSync(zstd, ['-q', '-f', jsonl, '-o', out], { stdio: 'inherit' })
-  assert.equal(packed.status, 0, `zstd 压缩失败：退出码 ${packed.status}`)
-  rmSync(jsonl)
+  const packed = lines.map(line => zstdCompressSync(Buffer.from(JSON.stringify(line) + '\n')))
+  writeFileSync(out, Buffer.concat(packed))
   return out
 }
 
@@ -69,11 +58,6 @@ function workspaceRow(text, name) {
     if (cells[0] === name) return cells
   }
   return null
-}
-
-if (!zstd) {
-  console.log('跳过：找不到 zstd，无法造会话文件')
-  process.exit(0)
 }
 
 const wsA = join(work, 'alpha')

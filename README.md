@@ -28,7 +28,7 @@ dsh plugin --profile web add dsh-work-summary
 plugin_manager install_bundle dsh-work-summary
 ```
 
-重启 DSH。默认数据目录 `~/.dsh/dsh-work-summary`；首次激活会创建日报、周报、月报三条计划任务，并保留已有任务的时间与投递会话。需要 PowerShell 7（`pwsh`）。
+重启 DSH。默认数据目录 `~/.dsh/dsh-work-summary`；首次激活会创建日报（23:00）、周报、月报三条计划任务，并保留已有日报任务的时间与投递会话。需要 PowerShell 7（`pwsh`）。
 
 ## 工具
 

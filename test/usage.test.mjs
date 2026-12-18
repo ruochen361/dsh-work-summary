@@ -7,6 +7,7 @@ import {
   existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 
 const root = join(process.cwd(), 'test', '.tmp-usage')
 process.env.DSH_WORK_SUMMARY_HOME = join(root, 'home')
@@ -30,28 +31,13 @@ const anchor = new Date()
 anchor.setHours(12, 0, 0, 0)
 const base = anchor.getTime()
 
-function findZstd() {
-  const known = 'C:\\Program Files\\poppler\\Library\\bin\\zstd.exe'
-  if (existsSync(known)) return known
-  const where = spawnSync('where', ['zstd'], { encoding: 'utf8' })
-  return where.status === 0 ? where.stdout.split(/\r?\n/)[0].trim() : null
-}
-const zstd = findZstd()
-if (!zstd) {
-  console.log('跳过：找不到 zstd，无法造会话文件')
-  process.exit(0)
-}
-
-/** 造一个会话文件；events 的时间全部用绝对毫秒。 */
+/** 造一个会话文件；events 的时间全部用绝对毫秒。每行一帧，模拟 DSH 追加写入。 */
 function seedSession(tag, events) {
   const dir = join(home, 'sessions', `--${tag}--`, `session-${tag}`)
   mkdirSync(dir, { recursive: true })
-  const jsonl = join(dir, 'raw.jsonl')
-  writeFileSync(jsonl, events.map(line => JSON.stringify(line)).join('\n') + '\n', 'utf8')
   const out = join(dir, 'session.v4.jsonl.zstd')
-  const packed = spawnSync(zstd, ['-q', '-f', jsonl, '-o', out], { stdio: 'inherit' })
-  assert.equal(packed.status, 0, `zstd 压缩失败：退出码 ${packed.status}`)
-  rmSync(jsonl)
+  const packed = events.map(line => zstdCompressSync(Buffer.from(JSON.stringify(line) + '\n')))
+  writeFileSync(out, Buffer.concat(packed))
   // 会话文件的 mtime 决定它会不会被读；固定到当天中午，落在采集窗口内。
   utimesSync(out, anchor, anchor)
   return out
